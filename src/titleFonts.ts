@@ -11,8 +11,10 @@
 export interface TitleFontDef {
   id: string;
   label: string;
-  /** 既定の置き場所でのファイル名（null は OS のフォント＝ Noto Sans JP） */
+  /** 既定の置き場所（public/fonts/extra/）でのファイル名（null は OS のフォント＝ Noto Sans JP） */
   file: string | null;
+  /** ない字を補うフォント（今は Noto Sans JP だけ） */
+  fallback?: 'noto';
   note: string;
 }
 
@@ -25,7 +27,12 @@ export const TITLE_FONTS: TitleFontDef[] = [
 
 export const DEFAULT_TITLE_FONT = 'os';
 
-/** 日記の本文と日付のフォントの候補。 */
+/**
+ * 日記の本文と日付のフォントの候補。
+ * フォントを足すには、ファイルを public/fonts/extra/ に置き、ここに1行足す（表示名・ファイル・補うフォント・説明）。
+ * 足す前に `npx tsx scripts/check-font-cmap.ts <ファイル>` で、かなが Unicode の位置にあるか確かめる。
+ * 例: { id: 'amayadori', label: 'AMAYADORI', file: 'AMAYADORI.otf', fallback: 'noto', note: 'かな・英数字のみ。漢字は Noto Sans JP で補う' },
+ */
 export const BODY_FONTS: TitleFontDef[] = [
   { id: 'default', label: 'デフォルト', file: null, note: 'PDF では Noto Sans JP' },
   { id: 'flop', label: 'フロップデザインフォント', file: 'flop-design-web.otf', note: '手書き風。漢字6720字。ない漢字は Noto Sans JP で補う' },
