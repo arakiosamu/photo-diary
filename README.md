@@ -7,55 +7,48 @@
 ## できること
 
 - **記録**: カメラかギャラリーから写真を1枚選び、200字までの文章を書きます。文字数は見た目の1文字（書記素）で数え、残りの字数を表示します。写真はブラウザの中で向き（EXIF）を直し、長辺2400pxに縮小してから保存します（PDF の写真枠で500dpi以上）。
-- **保存先**: Google ドライブのマイドライブに「写真日記」フォルダを作り、1日ごとに `YYYY-MM-DD.jpg`（写真）と `YYYY-MM-DD.json`（日付・文章・メタデータ）を置きます。同じ日を開き直すと編集でき、同じファイルを上書きします。権限は `drive.file` だけで、このアプリが作ったファイルにしか触れません。
+- **保存先**: Google ドライブのマイドライブに「写真日記」フォルダを作り、1日ごとに `YYYY-MM-DD.jpg`（写真）と `YYYY-MM-DD.json`（日付・文章・メタデータ）を置きます。同じ日を開き直すと編集でき、JSON は同じファイルを上書きします（写真を差し替えた時は、古い写真をゴミ箱に移します）。ドライブへは、自分でデプロイする Google Apps Script のウェブアプリ（`gas/Code.gs`、以下「中継」）を通して保存します。Google ログインの画面や OAuth クライアント ID はいりません。
 - **一覧**: 月ごとのカレンダーと、その月の記録のリストを表示します。
 - **PDF 書き出し**: 期間、製本のしかた（無線綴じ／中綴じ）、表紙と裏表紙の素材（12枚から選べます）を選んで、A5・1日1ページの PDF を作ります。日本語フォント（Noto Sans JP）を埋め込みます。PDF はブラウザの中で作ります（pdf-lib と HarfBuzz）。
 - **ホーム画面に追加**（PWA）に対応しています。
 
 入稿仕様は [docs/print-spec.md](docs/print-spec.md) にまとめています。
 
-## Google Cloud Console の設定（OAuth クライアント ID の作り方）
+## 中継（Google Apps Script）のデプロイ
 
-クライアント ID は秘密の情報ではありません。ただし、コードには書かず、設定で渡します。
+ページはドライブに直接は触れず、`gas/Code.gs` を Apps Script のウェブアプリとしてデプロイしたもの（中継）に、合言葉を付けて頼みます。中継は自分の Google アカウントの権限で動き、マイドライブの「写真日記」フォルダだけを読み書きします。
 
-1. [Google Cloud Console](https://console.cloud.google.com/) でプロジェクトを作ります（既存のものでも構いません）。
-2. 「API とサービス」→「ライブラリ」で **Google Drive API** を有効にします。
-3. 「API とサービス」→「OAuth 同意画面」（Google Auth Platform の「ブランディング」）を設定します。
-   - ユーザーの種類は「外部」にします。
-   - アプリ名（例: 写真日記）とサポートメールを入れます。
-   - 「データアクセス」でスコープ `https://www.googleapis.com/auth/drive.file` を追加します。
-   - 公開ステータスが「テスト」の間は、「対象」でテストユーザーに自分の Google アカウントを追加します。テストのままだと、ログインが7日ごとに切れることがあります。`drive.file` は機密性の低いスコープなので、「本番環境」に公開しても審査はいりません。
-4. 「認証情報」→「認証情報を作成」→「OAuth クライアント ID」を選びます。
-   - アプリケーションの種類は「**ウェブ アプリケーション**」にします。
-   - 「**承認済みの JavaScript 生成元**」に、公開する URL のオリジンを入れます。
-     - GitHub Pages: `https://<ユーザー名>.github.io`（例: `https://arakiosamu.github.io`）。パス（`/photo-diary/`）は入れません。
-     - 手元で試す時: `http://localhost:5173` と `http://localhost:4173`
-   - 「承認済みのリダイレクト URI」は空のままで構いません（トークンクライアントはポップアップを使います）。
-5. 作成すると表示される「クライアント ID」（`xxxx.apps.googleusercontent.com`）を控えます。
+1. [Apps Script](https://script.google.com/) で「新しいプロジェクト」を作ります（名前の例: 写真日記の中継）。
+2. 最初からある `コード.gs` の中身を消して、このリポジトリの `gas/Code.gs` の中身を貼り付けます。
+3. 2行目の `const TOKEN = 'ここに合言葉';` を、自分で決めた長い合言葉に変えて保存します。合言葉はリポジトリに入れないでください（`gas/Code.gs` は伏せた版のまま）。
+4. 右上の「デプロイ」→「新しいデプロイ」→ 種類の歯車で「**ウェブアプリ**」を選び、次のようにします。
+   - **次のユーザーとして実行: 自分**
+   - **アクセスできるユーザー: 全員**（ページから届くようにするため。合言葉が合わない頼みは中継が断ります）
+5. 「デプロイ」を押すと、ドライブへのアクセスの許可を求められます。自分のアカウントを選んで許可します。「このアプリは Google で確認されていません」と出たら、「詳細」→「（プロジェクト名）に移動」で進みます（自分で作ったスクリプトなので問題ありません）。
+6. 表示される「ウェブアプリ」の URL（`https://script.google.com/macros/s/…/exec`）を控えます。
+7. 公開したページを開くと、最初に設定の画面が出ます。「中継の URL」と「合言葉」を入れて「確かめて保存」を押します。URL と合言葉はその端末（ブラウザの localStorage）にだけ保存されます。あとから右上の「設定」で変えられます。
 
-### クライアント ID の渡し方
+**中継のコードを変えた時**（このリポジトリの `gas/Code.gs` が新しくなった時など）は、Apps Script に貼り直して保存し、「デプロイ」→「**デプロイを管理**」→ 鉛筆のボタン → バージョンを「**新バージョン**」にして「デプロイ」します。こうすると URL は変わりません（「新しいデプロイ」を作ると URL が変わります）。ページは中継の版（version）を確かめ、古ければ画面でデプロイし直すよう知らせます。
 
-どちらか一方で設定します。
-
-- **GitHub Pages（GitHub Actions でビルドする場合）**: リポジトリの Settings → Secrets and variables → Actions → **Variables** に `GOOGLE_CLIENT_ID` を作り、クライアント ID を入れます。ビルドの時に `VITE_GOOGLE_CLIENT_ID` として埋め込まれます。
-- **手元**: `.env.local` に `VITE_GOOGLE_CLIENT_ID=xxxx.apps.googleusercontent.com` と書きます。または `public/config.json` に `{"googleClientId": "xxxx.apps.googleusercontent.com"}` と書きます。config.json はビルドし直さずに差し替えられ、環境変数より優先されます。どちらのファイルも git には入りません。
+中継とのやりとり: デプロイの URL に POST し、`Content-Type` は `text/plain;charset=utf-8`（CORS のプリフライトを避けるため）、本文は JSON の `{token, action, ...}` です。action は `ping`・`list`・`get`・`save`・`delete` で、返事は `{ok, error?, ...}` です（詳しくは `gas/Code.gs` と `src/relay.ts`）。
 
 ## GitHub Pages で公開する
 
 1. リポジトリの Settings → Pages → Build and deployment の Source を「**GitHub Actions**」にします。
-2. 上の `GOOGLE_CLIENT_ID` 変数を作ります。
-3. `main` に push すると `.github/workflows/deploy.yml` がビルドして公開します。URL は `https://<ユーザー名>.github.io/photo-diary/` です。
-4. Android の Chrome で開き、メニューの「ホーム画面に追加」でアプリのように使えます。
+2. `main` に push すると `.github/workflows/deploy.yml` がビルドして公開します。URL は `https://<ユーザー名>.github.io/photo-diary/` です。中継の URL と合言葉はビルドに入りません。
+3. Android の Chrome で開き、メニューの「ホーム画面に追加」でアプリのように使えます。
+
+以前の版で使っていたリポジトリ変数 `GOOGLE_CLIENT_ID` と、config.json の `googleClientId` は使わなくなりました。消して構いません。
 
 ## 開発
 
 ```sh
 npm install
 npm run dev          # http://localhost:5173
-npm test             # ユニットテスト（Drive は偽物で確かめる）
+npm test             # ユニットテスト（中継は gas/Code.gs を偽の DriveApp の上で動かして確かめる）
 npm run build
 npx playwright install chromium
-npm run e2e          # ブラウザのテスト（偽の Google ログインと Drive）。画面写真は artifacts/screenshots/
+npm run e2e          # ブラウザのテスト（中継は同じく偽物）。画面写真は artifacts/screenshots/
 ```
 
 ### 見本 PDF と入稿仕様のチェック
@@ -90,5 +83,5 @@ python3 scripts/check_pdf.py some.pdf --binding perfect --covers
 - 「OSのフォント」と「デフォルト」は、PDF では Noto Sans JP を使います（ブラウザからは OS のフォントファイルを読めないため）。
 - 選んだフォントにない字（漢字・数字・句読点など）は、1文字ずつ Noto Sans JP で補います。補う字は、選んだフォントのかなの字面に合わせて大きさと高さを調整し、太いフォント（OS/2 の太さが 400 より大きい）では細い縁取りで太らせます。
 - 選んだフォントの字は、PDF ではアウトライン（図形）にして描きます。これらは CFF の OpenType で、pdf-lib では種類の食い違いなく埋め込めないためです（製本直送.com も、埋め込めないフォントはアウトライン化するよう案内しています）。同じ字は1回だけ図形にして使い回します。輪郭は HarfBuzz（harfbuzzjs）で取り出します。
-- フォントの置き場所を変える時は、config.json に `fontBaseUrl`（例: `"./fonts/extra/"`）か、`titleFonts`（`{"asago": "https://…/asago.otf"}` のようにフォントの ID ごとの URL）を書きます。見つからない時は画面でファイルを選ぶと、Google ドライブの「写真日記」フォルダに保存して、次からそこから読みます。
+- フォントの置き場所を変える時は、config.json に `fontBaseUrl`（例: `"./fonts/extra/"`）か、`titleFonts`（`{"asago": "https://…/asago.otf"}` のようにフォントの ID ごとの URL）を書きます。
 - フロップデザインフォントWEB.otf は、漢字6720字と「。、」「」」に字の番号はありますが輪郭が空です。そのため、これらは Noto Sans JP で補っています。

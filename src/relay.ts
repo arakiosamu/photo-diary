@@ -1,0 +1,224 @@
+import type { Ymd } from './dates';
+import type { DiaryEntryJson, PhotoMeta } from './types';
+import { readJpegSize } from './exif';
+
+/**
+ * Google Apps Script のウェブアプリ（gas/Code.gs）を中継にして、Google ドライブに日記を保存・読み込みする。
+ * ドライブの「写真日記」フォルダに、1日ごとに次の2ファイルを置く（中継が作る）:
+ *   YYYY-MM-DD.json … 日付・文章・写真の情報
+ *   YYYY-MM-DD.jpg  … 写真（縮小・向き補正済み）
+ *
+ * 送り方: デプロイの URL に POST。CORS のプリフライトを避けるため Content-Type は text/plain、本文は JSON
+ * （{token, action, ...}）。Apps Script は別のホストへリダイレクトして返すので、fetch にたどらせる。
+ */
+export const FOLDER_NAME = '写真日記';
+/** このページが前提にする中継の版（list が excerpt を返し、ゴミ箱のファイルを除く版） */
+export const RELAY_VERSION = 2;
+
+export interface RelaySettings {
+  url: string;
+  token: string;
+}
+
+/** 一覧の1日分 */
+export interface DayInfo {
+  date: Ymd;
+  hasPhoto: boolean;
+  updatedAt: string;
+  /** 文章の先頭（中継が JSON ファイルの説明欄に入れた40字） */
+  excerpt: string;
+}
+
+export interface DayPhoto {
+  blob: Blob;
+  bytes: Uint8Array;
+  width: number;
+  height: number;
+}
+
+export class RelayError extends Error {
+  constructor(message: string, readonly code: string) {
+    super(message);
+  }
+}
+
+const MESSAGES: Record<string, string> = {
+  unauthorized: '合言葉が違います。設定の合言葉を、中継（Apps Script）の TOKEN と同じにしてください。',
+  bad_json: '中継に送った内容を読めませんでした。',
+  unknown_action: '中継が古いか、別のものです。中継を新しい版でデプロイし直してください。',
+  bad_date: '日付の形が正しくありません。',
+};
+
+export class RelayClient {
+  constructor(private settings: RelaySettings, private fetchImpl: typeof fetch = (...a) => fetch(...a)) {}
+
+  private async call<T>(action: string, payload: Record<string, unknown> = {}): Promise<T> {
+    let res: Response;
+    try {
+      res = await this.fetchImpl(this.settings.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ token: this.settings.token, action, ...payload }),
+        redirect: 'follow',
+      });
+    } catch {
+      throw new RelayError('中継に届きませんでした。通信の状態と、設定の URL を確かめてください。', 'network');
+    }
+    let j: { ok?: boolean; error?: string } & Record<string, unknown>;
+    try {
+      j = await res.json();
+    } catch {
+      throw new RelayError(
+        `中継の返事を読めませんでした（${res.status}）。URL が「ウェブアプリ」のデプロイの URL（…/exec）か、「アクセスできるユーザー」が「全員」になっているかを確かめてください。`,
+        'bad_response',
+      );
+    }
+    if (!j.ok) {
+      const code = j.error ?? 'unknown';
+      throw new RelayError(MESSAGES[code] ?? `中継でエラーが起きました: ${code}`, code);
+    }
+    return j as T;
+  }
+
+  /** 設定を確かめる。中継の版を返す。 */
+  async ping(): Promise<number> {
+    const r = await this.call<{ version?: number }>('ping');
+    return Number(r.version ?? 1);
+  }
+
+  async listDays(): Promise<Map<Ymd, DayInfo>> {
+    const r = await this.call<{ entries: { date: Ymd; hasPhoto: boolean; updatedAt: string; excerpt?: string }[] }>('list');
+    const days = new Map<Ymd, DayInfo>();
+    for (const e of r.entries ?? []) days.set(e.date, { date: e.date, hasPhoto: !!e.hasPhoto, updatedAt: e.updatedAt, excerpt: e.excerpt ?? '' });
+    return days;
+  }
+
+  /** その日の日記と写真。なければ null。 */
+  async getDay(date: Ymd): Promise<{ entry: DiaryEntryJson; photo: DayPhoto | null } | null> {
+    const r = await this.call<{ entry: (Record<string, unknown> & { photo?: string | null }) | null }>('get', { date });
+    if (!r.entry) return null;
+    const { photo, ...rest } = r.entry;
+    const entry = toEntry(date, rest);
+    if (typeof photo !== 'string' || !photo) return { entry, photo: null };
+    const bytes = base64ToBytes(photo);
+    // 大きさは JPEG から読む（前の版の JSON には photoMeta がない）
+    const size = readJpegSize(bytes) ?? (entry.photoMeta ? { width: entry.photoMeta.width, height: entry.photoMeta.height } : { width: 0, height: 0 });
+    return { entry, photo: { blob: new Blob([bytes as BlobPart], { type: 'image/jpeg' }), bytes, ...size } };
+  }
+
+  /**
+   * 1日分を保存する。写真は新しく選んだ時だけ送る（送らなければドライブの写真はそのまま）。
+   * removePhoto なら写真を消す。
+   */
+  async saveDay(args: {
+    date: Ymd;
+    text: string;
+    previous?: DiaryEntryJson | null;
+    newPhoto?: { blob: Blob; width: number; height: number; originalName?: string; originalOrientation?: number } | null;
+    removePhoto?: boolean;
+  }): Promise<{ info: DayInfo; entry: DiaryEntryJson }> {
+    const { date } = args;
+    let photoMeta: PhotoMeta | null = args.previous?.photoMeta ?? null;
+    const payload: Record<string, unknown> = { date };
+    if (args.newPhoto) {
+      payload.photo = await blobToBase64(args.newPhoto.blob);
+      photoMeta = {
+        name: `${date}.jpg`,
+        width: args.newPhoto.width,
+        height: args.newPhoto.height,
+        originalName: args.newPhoto.originalName,
+        originalOrientation: args.newPhoto.originalOrientation,
+      };
+    } else if (args.removePhoto) {
+      payload.photo = null;
+      photoMeta = null;
+    }
+    const entry: Omit<DiaryEntryJson, 'updatedAt'> = {
+      app: 'photo-diary',
+      version: 1,
+      date,
+      text: args.text,
+      photoMeta,
+      createdAt: args.previous?.createdAt ?? new Date().toISOString(),
+    };
+    payload.entry = entry;
+    const r = await this.call<{ entry: Record<string, unknown> }>('save', payload);
+    const saved = toEntry(date, r.entry);
+    return {
+      entry: saved,
+      info: { date, hasPhoto: !!photoMeta, updatedAt: saved.updatedAt, excerpt: args.text.slice(0, 40) },
+    };
+  }
+
+  /** その日の日記をゴミ箱に移す（中継が JSON と写真をゴミ箱へ）。 */
+  async deleteDay(date: Ymd): Promise<void> {
+    await this.call('delete', { date });
+  }
+}
+
+/**
+ * 中継から返った JSON を、このページの形にする。
+ * 前の版（Drive API で直接保存していた頃）の JSON は写真の情報を photo に入れていたが、
+ * 中継は photo を写真の base64 に使うので、今は photoMeta に入れる。
+ */
+function toEntry(date: Ymd, raw: Record<string, unknown>): DiaryEntryJson {
+  const meta = raw.photoMeta && typeof raw.photoMeta === 'object' ? (raw.photoMeta as PhotoMeta) : null;
+  return {
+    app: 'photo-diary',
+    version: 1,
+    date,
+    text: typeof raw.text === 'string' ? raw.text : '',
+    photoMeta: meta,
+    createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : '',
+    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
+  };
+}
+
+export async function blobToBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+export function base64ToBytes(b64: string): Uint8Array {
+  const s = atob(b64);
+  const bytes = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i);
+  return bytes;
+}
+
+// ---------- 設定（端末に保存。リポジトリやビルドには入れない） ----------
+
+const SETTINGS_KEY = 'photo-diary.relay';
+
+export function loadRelaySettings(storage: Pick<Storage, 'getItem'> = localStorage): RelaySettings | null {
+  try {
+    const v = JSON.parse(storage.getItem(SETTINGS_KEY) ?? 'null');
+    if (v && typeof v.url === 'string' && typeof v.token === 'string' && v.url && v.token) return { url: v.url, token: v.token };
+  } catch { /* 設定なし */ }
+  return null;
+}
+
+export function saveRelaySettings(s: RelaySettings, storage: Pick<Storage, 'setItem'> = localStorage) {
+  storage.setItem(SETTINGS_KEY, JSON.stringify({ url: s.url.trim(), token: s.token }));
+}
+
+export function clearRelaySettings(storage: Pick<Storage, 'removeItem'> = localStorage) {
+  storage.removeItem(SETTINGS_KEY);
+}
+
+/** URL の形を確かめる（Apps Script のウェブアプリの URL を想定。テスト用の別のホストも通す）。 */
+export function checkRelayUrl(url: string): string | null {
+  let u: URL;
+  try {
+    u = new URL(url.trim());
+  } catch {
+    return 'URL の形が正しくありません。';
+  }
+  if (u.protocol !== 'https:') return 'URL は https:// で始まるものにしてください。';
+  if (u.hostname === 'script.google.com' && !u.pathname.endsWith('/exec')) {
+    return 'デプロイの URL（…/exec で終わるもの）を入れてください。…/dev はテスト用で、ほかの端末からは使えません。';
+  }
+  return null;
+}

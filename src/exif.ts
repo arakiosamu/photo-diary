@@ -65,3 +65,23 @@ export function orientationTransform(
     default: return [1, 0, 0, 1, 0, 0];
   }
 }
+
+/** JPEG の画素の大きさ（SOF マーカーから）。読めなければ null。 */
+export function readJpegSize(bytes: Uint8Array): { width: number; height: number } | null {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.byteLength < 4 || view.getUint16(0) !== 0xffd8) return null;
+  let offset = 2;
+  while (offset + 9 <= view.byteLength) {
+    const marker = view.getUint16(offset);
+    if ((marker & 0xff00) !== 0xff00) return null;
+    if (marker === 0xffd8 || (marker >= 0xffd0 && marker <= 0xffd7) || marker === 0xff01) { offset += 2; continue; }
+    const size = view.getUint16(offset + 2);
+    // SOF0〜SOF15（DHT=C4・JPG=C8・DAC=CC を除く）
+    if (marker >= 0xffc0 && marker <= 0xffcf && marker !== 0xffc4 && marker !== 0xffc8 && marker !== 0xffcc) {
+      return { height: view.getUint16(offset + 5), width: view.getUint16(offset + 7) };
+    }
+    if (marker === 0xffda) return null;
+    offset += 2 + size;
+  }
+  return null;
+}

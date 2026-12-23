@@ -24,10 +24,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: ビルド（クライアント ID はリポジトリ変数 GOOGLE_CLIENT_ID から）
+      - name: ビルド（中継の URL と合言葉は入れない。画面で入れて端末に保存する）
         run: npm run build
-        env:
-          VITE_GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

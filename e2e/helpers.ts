@@ -1,30 +1,38 @@
 import type { Page } from '@playwright/test';
 import jpeg from 'jpeg-js';
-import { FakeDrive } from '../tests/fakeDrive';
+import { GasSandbox } from '../tests/gasSandbox';
 
-/** GIS（Google のログイン部品）の代わり。ボタンを押すとすぐトークンを返す。 */
-const GIS_STUB = `
-window.google = { accounts: { oauth2: {
-  initTokenClient(cfg) {
-    window.__gisConfig = { client_id: cfg.client_id, scope: cfg.scope };
-    return { requestAccessToken() { setTimeout(() => cfg.callback({ access_token: 'test-token', expires_in: 3600 }), 10); } };
-  },
-  revoke() {},
-} } };`;
+export const RELAY_URL = 'https://script.google.com/macros/s/TEST-DEPLOY/exec';
+const CORS = { 'Access-Control-Allow-Origin': '*' };
 
-export async function setupMocks(page: Page, fake: FakeDrive, clientId = 'test-client.apps.googleusercontent.com') {
-  await page.route('**/config.json', (r) => r.fulfill({ json: { googleClientId: clientId } }));
-  await page.route('https://accounts.google.com/gsi/client', (r) => r.fulfill({ contentType: 'text/javascript', body: GIS_STUB }));
-  await page.route('https://www.googleapis.com/**', async (route) => {
+/**
+ * 中継（Apps Script のウェブアプリ）の代わり。中の処理は gas/Code.gs をそのまま動かす（tests/gasSandbox.ts）。
+ * 本物は POST に 302 で script.googleusercontent.com へリダイレクトして JSON を返すが、Playwright の
+ * route はリダイレクト先を差し替えられないので、POST にそのまま JSON を返す（redirect: 'follow' はユニットテストで確かめる）。
+ * CORS のプリフライトが起きないこと（text/plain で送ること）は、OPTIONS を 405 にして確かめる。
+ * withSettings なら、中継の URL と合言葉を端末に保存した状態で始める。
+ */
+export async function setupMocks(page: Page, gas: GasSandbox, opts: { withSettings?: boolean } = {}) {
+  const stats = { inFlight: 0, maxInFlight: 0 };
+  await page.route('**/config.json', (r) => r.fulfill({ status: 404, body: '' }));
+  await page.route((u) => u.href.startsWith(RELAY_URL), async (route) => {
     const req = route.request();
-    const res = fake.handle({
-      method: req.method(),
-      url: req.url(),
-      headers: await req.allHeaders(),
-      body: req.postDataBuffer() ?? undefined,
-    });
-    await route.fulfill({ status: res.status, headers: res.headers, body: typeof res.body === 'string' ? res.body : Buffer.from(res.body) });
+    if (req.method() !== 'POST') return route.fulfill({ status: 405, body: '' });
+    if (!(req.headers()['content-type'] ?? '').startsWith('text/plain')) return route.fulfill({ status: 415, headers: CORS, body: '' });
+    stats.maxInFlight = Math.max(stats.maxInFlight, ++stats.inFlight);
+    // 中継は1回に1秒近くかかることがある。少し待って、同時に送る数を数えられるようにする
+    await new Promise((r) => setTimeout(r, 30));
+    const body = gas.post(req.postData() ?? '');
+    stats.inFlight--;
+    await route.fulfill({ status: 200, headers: CORS, contentType: 'application/json', body });
   });
+  if (opts.withSettings ?? true) {
+    await page.addInitScript(
+      ([url, token]) => { if (!localStorage.getItem('photo-diary.relay')) localStorage.setItem('photo-diary.relay', JSON.stringify({ url, token })); },
+      [RELAY_URL, gas.token],
+    );
+  }
+  return stats;
 }
 
 /** 横長の画素に EXIF の向き（Orientation）を付けた JPEG */

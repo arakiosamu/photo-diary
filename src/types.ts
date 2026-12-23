@@ -6,7 +6,11 @@ export interface DiaryEntryJson {
   version: 1;
   date: Ymd;
   text: string;
-  photo: PhotoMeta | null;
+  /**
+   * 写真の情報。写真そのもの（JPEG）は別のファイル。中継は photo というキーを写真の base64 に使うので、
+   * 情報はこの名前で入れる（前の版の JSON の photo は読まない。大きさは JPEG から読む）
+   */
+  photoMeta: PhotoMeta | null;
   createdAt: string;
   updatedAt: string;
 }
