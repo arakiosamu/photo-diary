@@ -1,0 +1,9 @@
+node_modules/
+dist/
+artifacts/
+test-results/
+playwright-report/
+.env.local
+public/config.json
+__pycache__/
+.venv/
