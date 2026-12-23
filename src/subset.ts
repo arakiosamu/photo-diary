@@ -18,15 +18,19 @@ type HbExports = {
   hb_subset_input_create_or_fail(): number;
   hb_subset_input_destroy(i: number): void;
   hb_subset_input_unicode_set(i: number): number;
+  hb_subset_input_set_flags(i: number, flags: number): void;
+  hb_subset_input_get_flags(i: number): number;
   hb_subset_or_fail(face: number, input: number): number;
 };
 
 const HB_MEMORY_MODE_WRITABLE = 2;
+/** CFF のサブルーチンを展開する（fontkit が CID 形式の CFF の一部の字形を読めないため） */
+const HB_SUBSET_FLAGS_DESUBROUTINIZE = 0x4;
 
-export async function loadSubsetter(wasm: BufferSource): Promise<(font: Uint8Array, codepoints: Iterable<number>) => Uint8Array> {
+export async function loadSubsetter(wasm: BufferSource): Promise<(font: Uint8Array, codepoints: Iterable<number>, opts?: { desubroutinize?: boolean }) => Uint8Array> {
   const { instance } = await WebAssembly.instantiate(wasm, {});
   const hb = instance.exports as unknown as HbExports;
-  return (font, codepoints) => {
+  return (font, codepoints, opts = {}) => {
     const fontPtr = hb.malloc(font.byteLength);
     new Uint8Array(hb.memory.buffer).set(font, fontPtr);
     const blob = hb.hb_blob_create(fontPtr, font.byteLength, HB_MEMORY_MODE_WRITABLE, 0, 0);
@@ -37,6 +41,7 @@ export async function loadSubsetter(wasm: BufferSource): Promise<(font: Uint8Arr
       if (!input) throw new Error('hb_subset_input_create_or_fail');
       const set = hb.hb_subset_input_unicode_set(input);
       for (const cp of codepoints) hb.hb_set_add(set, cp);
+      if (opts.desubroutinize) hb.hb_subset_input_set_flags(input, hb.hb_subset_input_get_flags(input) | HB_SUBSET_FLAGS_DESUBROUTINIZE);
       const sub = hb.hb_subset_or_fail(face, input);
       if (!sub) throw new Error('フォントのサブセット化に失敗しました');
       const out = hb.hb_face_reference_blob(sub);

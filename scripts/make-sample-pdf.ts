@@ -2,6 +2,7 @@
 //   artifacts/sample-set{1,2,3}.pdf … 無線綴じ・表紙自動コース。表紙と裏表紙の組み合わせの案ごと（写真は明るさ補正あり）
 //   artifacts/sample-saddle.pdf      … 中綴じ・表紙不要コース（補正なし）
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { BODY_FONTS, TITLE_FONTS } from '../src/titleFonts';
 import jpeg from 'jpeg-js';
 import { buildDiaryPdf } from '../src/pdf';
 import { applyLut, brightenLut, DEFAULT_BRIGHTEN } from '../src/color';
@@ -54,6 +55,27 @@ const variants = [
     coverArt: { front: art(key), back: art(key) },
     transformPhoto: undefined,
   })),
+  // 本文のフォントごとの見本（表紙なし・中綴じ）
+  ...BODY_FONTS.map((f) => ({
+    file: `artifacts/body-${f.id}.pdf`,
+    label: `本文のフォント: ${f.label}`,
+    binding: 'saddle' as const,
+    covers: false,
+    coverArt: undefined,
+    transformPhoto: undefined,
+    bodyFontBytes: f.file ? new Uint8Array(readFileSync(`public/fonts/extra/${f.file}`)) : null,
+  })),
+  // 表紙のフォントごとの見本（案1）
+  ...TITLE_FONTS.map((f) => ({
+    file: `artifacts/font-${f.id}.pdf`,
+    label: `表紙のフォント: ${f.label}`,
+    binding: 'perfect' as const,
+    covers: true,
+    coverArt: { front: art('E'), back: art('D') },
+    transformPhoto: undefined,
+    title: 'まいにちの写真日記 2026',
+    titleFontBytes: f.file ? new Uint8Array(readFileSync(`public/fonts/extra/${f.file}`)) : null,
+  })),
   { file: 'artifacts/sample-saddle.pdf', label: '中綴じ・表紙なし', binding: 'saddle' as const, covers: false, coverArt: undefined, transformPhoto: undefined },
 ];
 for (const v of variants) {
@@ -61,7 +83,9 @@ for (const v of variants) {
     entries,
     binding: v.binding,
     covers: v.covers,
-    title: '写真日記 2026年12月',
+    title: (v as { title?: string }).title ?? '写真日記 2026年12月',
+    titleFontBytes: (v as { titleFontBytes?: Uint8Array | null }).titleFontBytes ?? null,
+    bodyFontBytes: (v as { bodyFontBytes?: Uint8Array | null }).bodyFontBytes ?? null,
     from: entries[0].date,
     to: entries[entries.length - 1].date,
     folio: true,

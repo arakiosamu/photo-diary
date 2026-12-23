@@ -183,6 +183,32 @@ export class DriveClient {
     return { files: { date, jsonId, photoId, preview: args.text, modifiedTime: now }, entry };
   }
 
+  /** 「写真日記」フォルダに保存した表紙用フォントを探す（appProperties.kind = 'font'）。 */
+  async findFont(fontId: string): Promise<{ id: string; name: string } | null> {
+    const folder = await this.ensureFolder();
+    const params = new URLSearchParams({
+      q: `'${folder}' in parents and trashed=false`,
+      fields: 'files(id,name,appProperties)',
+      pageSize: '1000',
+      spaces: 'drive',
+    });
+    const res = await this.json<{ files: { id: string; name: string; appProperties?: Record<string, string> }[] }>(`${API}/files?${params}`);
+    const f = res.files.find((x) => x.appProperties?.kind === 'font' && x.appProperties?.fontId === fontId);
+    return f ? { id: f.id, name: f.name } : null;
+  }
+
+  /** 表紙用フォントを「写真日記」フォルダに保存する（同じ fontId があれば上書き）。 */
+  async saveFont(fontId: string, file: Blob, name: string): Promise<string> {
+    const folder = await this.ensureFolder();
+    const existing = await this.findFont(fontId);
+    const meta = { name, mimeType: 'font/otf', appProperties: { kind: 'font', fontId, app: 'photo-diary' } };
+    return this.upload(existing?.id, folder, meta, file.type ? file : new Blob([file], { type: 'font/otf' }));
+  }
+
+  async loadFile(id: string): Promise<Blob> {
+    return (await this.request(`${API}/files/${id}?alt=media`)).blob();
+  }
+
   /** その日の日記をゴミ箱に移す。 */
   async deleteDay(files: DayFiles): Promise<void> {
     if (files.photoId) await this.trash(files.photoId);

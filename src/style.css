@@ -131,6 +131,7 @@ textarea:focus, input:focus, select:focus { outline: 2px solid var(--accent); ou
 .cp-frame.ink-navy { color: #212e61; }
 .cp-frame.ink-gray { color: #383a45; }
 .cp-frame.ink-white { color: #fff; }
+.cp-frame { font-family: var(--title-font, inherit); }
 .cp-title { font-size: 7cqw; line-height: 1.3; }
 .cp-period { font-size: 3.2cqw; opacity: 0.85; }
 .cp-frame.vertical { align-items: center; justify-content: flex-start; padding: 6cqw 1cqw 4cqw; }
@@ -142,3 +143,5 @@ textarea:focus, input:focus, select:focus { outline: 2px solid var(--accent); ou
 .thumb span { position: absolute; left: 3px; bottom: 3px; font-size: 0.7rem; background: rgb(255 255 255 / 0.85); color: var(--ink); padding: 0 4px; border-radius: 3px; }
 .thumb[aria-checked='true'] { border-color: var(--navy); }
 .thumb[aria-checked='true']::after { content: '✓'; position: absolute; top: 2px; right: 4px; color: #fff; background: var(--navy); border-radius: 50%; width: 18px; height: 18px; font-size: 0.75rem; display: grid; place-items: center; }
+
+.font-sample { padding: 10px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; line-height: 1.8; margin: 4px 0 14px; }

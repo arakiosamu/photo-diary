@@ -5,10 +5,13 @@ cd "$(dirname "$0")/.."
 PY=${PYTHON:-python3}
 npx tsx scripts/make-sample-pdf.ts
 status=0
-for f in artifacts/sample-set*.pdf artifacts/cover-*.pdf; do
+for f in artifacts/sample-set*.pdf artifacts/cover-*.pdf artifacts/font-*.pdf; do
   $PY scripts/check_pdf.py "$f" --binding perfect --covers || status=1
 done
 $PY scripts/check_pdf.py artifacts/sample-saddle.pdf --binding saddle || status=1
+for f in artifacts/body-*.pdf; do
+  $PY scripts/check_pdf.py "$f" --binding saddle || status=1
+done
 # 表紙の解像度が足りない時に警告が出ることを確かめる（480px の画面用素材を表紙にした PDF）
 if [ -f artifacts/sample-lowres.pdf ]; then
   out=$($PY scripts/check_pdf.py artifacts/sample-lowres.pdf --binding perfect --covers || true)
@@ -19,6 +22,18 @@ if [ "${PNG:-1}" = "1" ] && command -v pdftoppm >/dev/null; then
     b=$(basename "$f" .pdf)
     mkdir -p "artifacts/pages/$b"
     pdftoppm -r 80 -png "$f" "artifacts/pages/$b/page"
+  done
+  # 本文のフォントごとの本文ページ（2〜8ページ目）
+  for f in artifacts/body-*.pdf; do
+    b=$(basename "$f" .pdf)
+    mkdir -p "artifacts/pages/$b"
+    pdftoppm -r 80 -png "$f" "artifacts/pages/$b/page"
+  done
+  # フォントごとの表紙
+  mkdir -p artifacts/pages/fonts
+  for f in artifacts/font-*.pdf; do
+    [ -f "$f" ] || continue
+    pdftoppm -r 80 -png -f 1 -l 1 -singlefile "$f" "artifacts/pages/fonts/$(basename "$f" .pdf)-front"
   done
   # 素材ごとの表紙と裏表紙
   mkdir -p artifacts/pages/covers

@@ -196,6 +196,41 @@ def check_text_safe_area(path: str, n: int) -> None:
     notes.append(f"文字: {words}語すべて安全域（裁断線の内側3mm＝用紙端から6mm）の中")
 
 
+def check_outlined_glyphs(reader: PdfReader) -> None:
+    """アウトラインにした字（Form XObject）が安全域の中にあるか。"""
+    lo = BLEED + SAFE
+    count = 0
+    for i, page in enumerate(reader.pages, 1):
+        xobjs = page.get("/Resources", {}).get("/XObject", {})
+        if not xobjs:
+            continue
+        content = ContentStream(page.get_contents(), reader)
+        ctm = [1, 0, 0, 1, 0, 0]
+        stack = []
+        for operands, op in content.operations:
+            if op == b"q":
+                stack.append(ctm)
+            elif op == b"Q":
+                ctm = stack.pop()
+            elif op == b"cm":
+                ctm = mat_mul([float(v) for v in operands], ctm)
+            elif op == b"Do":
+                xo = xobjs[operands[0]].get_object()
+                if xo.get("/Subtype") != "/Form":
+                    continue
+                count += 1
+                bx0, by0, bx1, by1 = (float(v) for v in xo["/BBox"])
+                m = [float(v) for v in xo.get("/Matrix", [1, 0, 0, 1, 0, 0])]
+                t = mat_mul(m, ctm)
+                pts = [(bx0, by0), (bx1, by0), (bx0, by1), (bx1, by1)]
+                xs = [t[0] * x + t[2] * y + t[4] for x, y in pts]
+                ys = [t[1] * x + t[3] * y + t[5] for x, y in pts]
+                if min(xs) < lo - TOL or min(ys) < lo - TOL or max(xs) > PAGE_W - lo + TOL or max(ys) > PAGE_H - lo + TOL:
+                    fail(f"p{i}: アウトラインにした字 {operands[0]} が安全域の外 ({min(xs):.1f},{min(ys):.1f})-({max(xs):.1f},{max(ys):.1f})pt")
+    if count:
+        notes.append(f"アウトラインにした字: {count}字すべて安全域の中")
+
+
 def check_no_transparency(reader: PdfReader) -> None:
     for i, page in enumerate(reader.pages, 1):
         gs = page.get("/Resources", {}).get("/ExtGState", {})
@@ -232,6 +267,7 @@ def main() -> int:
     check_images(reader, args.covers)
     check_pdfimages(args.pdf, pages, args.covers)
     check_text_safe_area(args.pdf, pages)
+    check_outlined_glyphs(reader)
     check_no_transparency(reader)
 
     print(f"== {args.pdf} ({args.binding}{', 表紙あり' if args.covers else ''})")

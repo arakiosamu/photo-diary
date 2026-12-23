@@ -9,6 +9,7 @@ import { BINDING_LABEL, planPages, PageCountError, type Binding } from './pagina
 import { COVER_ARTS, COVER_KEYS, COVER_SET, coverArt, type CoverArtSpec } from './coverDesign';
 import { DEFAULT_BRIGHTEN } from './color';
 import type { DiaryEntryJson, PrintEntry } from './types';
+import { BODY_FONTS, DEFAULT_BODY_FONT, DEFAULT_TITLE_FONT, TITLE_FONTS, titleFontUrl, type FontSources, type TitleFontDef } from './titleFonts';
 import heroUrl from '../assets/web/sozai_A_480.jpg?url';
 import headerUrl from '../assets/web/sozai_L_480.jpg?url';
 import subsetWasmUrl from 'harfbuzzjs/dist/harfbuzz-subset.wasm?url';
@@ -25,6 +26,20 @@ function loadCoverChoice(): { front: string; back: string } {
   } catch { /* 既定に戻す */ }
   return { front: COVER_SET.front, back: COVER_SET.back };
 }
+const FONT_STORE = 'photo-diary.titleFont';
+function loadFontChoice(): string {
+  const v = localStorage.getItem(FONT_STORE);
+  return TITLE_FONTS.some((f) => f.id === v) ? v! : DEFAULT_TITLE_FONT;
+}
+
+const BODY_FONT_STORE = 'photo-diary.bodyFont';
+function loadBodyFontChoice(): string {
+  const v = localStorage.getItem(BODY_FONT_STORE);
+  return BODY_FONTS.some((f) => f.id === v) ? v! : DEFAULT_BODY_FONT;
+}
+
+class FontMissingError extends Error {}
+
 function saveCoverChoice(v: { front: string; back: string }) {
   try { localStorage.setItem(COVER_STORE, JSON.stringify(v)); } catch { /* 保存できなくても続ける */ }
 }
@@ -45,7 +60,45 @@ export class App {
   private photoCache = new Map<string, Blob>();
   private leaveGuard: (() => boolean) | null = null;
 
-  constructor(private root: HTMLElement, private clientId: string | null) {}
+  private fontCache = new Map<string, Uint8Array>();
+  private fontFaces = new Set<string>();
+
+  constructor(private root: HTMLElement, private clientId: string | null, private fontSources: FontSources = {}) {}
+
+  /** 表紙用フォントを読む（Drive に保存したもの → URL の順）。OS のフォントは null（Noto Sans JP を使う）。 */
+  private async loadTitleFont(def: TitleFontDef): Promise<Uint8Array | null> {
+    if (!def.file) return null;
+    const cached = this.fontCache.get(def.id);
+    if (cached) return cached;
+    let bytes: Uint8Array | null = null;
+    try {
+      const onDrive = await this.drive?.findFont(def.id);
+      if (onDrive) bytes = new Uint8Array(await (await this.drive!.loadFile(onDrive.id)).arrayBuffer());
+    } catch { /* URL を試す */ }
+    if (!bytes) {
+      const url = titleFontUrl(def, this.fontSources);
+      try {
+        const r = url ? await fetch(url) : null;
+        const type = r?.headers.get('content-type') ?? '';
+        if (r?.ok && !type.includes('text/html')) bytes = new Uint8Array(await r.arrayBuffer());
+      } catch { /* 見つからない */ }
+    }
+    if (!bytes) throw new FontMissingError(`「${def.label}」のフォントファイルが見つかりません。`);
+    this.fontCache.set(def.id, bytes);
+    return bytes;
+  }
+
+  /** 画面のプレビュー用に、フォントを CSS に登録する。 */
+  private async registerFontFace(def: TitleFontDef, bytes: Uint8Array): Promise<string> {
+    const family = `pd-title-${def.id}`;
+    if (!this.fontFaces.has(family)) {
+      const face = new FontFace(family, bytes.slice().buffer as ArrayBuffer);
+      await face.load();
+      document.fonts.add(face);
+      this.fontFaces.add(family);
+    }
+    return family;
+  }
 
   async start() {
     window.addEventListener('hashchange', () => {
@@ -413,6 +466,70 @@ export class App {
     const covers = h('input', { type: 'checkbox', id: 'covers', checked: true }) as HTMLInputElement;
     const choice = loadCoverChoice();
     const coverBox = h('div', { class: 'cover-picker' });
+    let fontId = loadFontChoice();
+    const fontSelect = h('select', { id: 'title-font' }, ...TITLE_FONTS.map((f) => h('option', { value: f.id, selected: f.id === fontId }, f.label))) as HTMLSelectElement;
+    const fontNote = h('p', { class: 'small muted', role: 'status' });
+    const fontFile = h('input', { type: 'file', accept: '.otf,.ttf,font/otf,font/ttf', id: 'font-file', class: 'visually-hidden' }) as HTMLInputElement;
+    const fontUpload = h('label', { class: 'btn', for: 'font-file', hidden: true }, 'フォントファイルを選んで Google ドライブに保存');
+    let previewFamily = '';
+    let bodyFontId = loadBodyFontChoice();
+    const bodyFontSelect = h('select', { id: 'body-font' }, ...BODY_FONTS.map((f) => h('option', { value: f.id, selected: f.id === bodyFontId }, f.label))) as HTMLSelectElement;
+    const bodyFontNote = h('p', { class: 'small muted', role: 'status' });
+    const bodySample = h('p', { class: 'font-sample' }, '朝から雪。駅までの道で、子どもたちが小さな雪だるまを作っていた。');
+    const applyBodyFont = async () => {
+      const def = BODY_FONTS.find((f) => f.id === bodyFontId)!;
+      bodyFontNote.textContent = def.note;
+      bodySample.style.fontFamily = '';
+      if (def.file) {
+        try {
+          const fam = await this.registerFontFace(def, (await this.loadTitleFont(def))!);
+          bodySample.style.fontFamily = `'${fam}', system-ui, sans-serif`;
+        } catch (e) {
+          bodyFontNote.textContent = e instanceof Error ? e.message : String(e);
+        }
+      }
+    };
+    bodyFontSelect.addEventListener('change', () => {
+      bodyFontId = bodyFontSelect.value;
+      try { localStorage.setItem(BODY_FONT_STORE, bodyFontId); } catch { /* 無視 */ }
+      void applyBodyFont();
+    });
+    const applyFont = async () => {
+      const def = TITLE_FONTS.find((f) => f.id === fontId)!;
+      fontNote.textContent = def.note;
+      fontUpload.hidden = true;
+      previewFamily = '';
+      if (def.file) {
+        try {
+          const bytes = await this.loadTitleFont(def);
+          previewFamily = await this.registerFontFace(def, bytes!);
+        } catch (e) {
+          fontNote.textContent = e instanceof FontMissingError ? `${e.message}ファイルを選ぶと Google ドライブの「${FOLDER_NAME}」フォルダに保存して使います。` : String(e);
+          fontUpload.hidden = false;
+        }
+      }
+      renderPicker();
+      update();
+    };
+    fontSelect.addEventListener('change', () => {
+      fontId = fontSelect.value;
+      try { localStorage.setItem(FONT_STORE, fontId); } catch { /* 無視 */ }
+      void applyFont();
+    void applyBodyFont();
+    });
+    fontFile.addEventListener('change', async () => {
+      const file = fontFile.files?.[0];
+      fontFile.value = '';
+      if (!file) return;
+      fontNote.textContent = 'Google ドライブに保存しています…';
+      try {
+        await this.drive!.saveFont(fontId, file, file.name);
+        this.fontCache.set(fontId, new Uint8Array(await file.arrayBuffer()));
+        await applyFont();
+      } catch (e) {
+        fontNote.textContent = e instanceof Error ? e.message : String(e);
+      }
+    });
     const folio = h('input', { type: 'checkbox', id: 'folio', checked: true }) as HTMLInputElement;
     const brighten = h('input', { type: 'checkbox', id: 'brighten', checked: true }) as HTMLInputElement;
     const summary = h('p', { class: 'summary', role: 'status' });
@@ -468,6 +585,7 @@ export class App {
             ),
           ),
         );
+      coverBox.style.setProperty('--title-font', previewFamily ? `'${previewFamily}', system-ui, sans-serif` : 'inherit');
       coverBox.replaceChildren(
         h('div', { class: 'cover-preview', 'aria-label': 'プレビュー' },
           coverPreview(COVER_ARTS[choice.front], title.value.trim() || '写真日記', periodText, '表紙'),
@@ -484,6 +602,7 @@ export class App {
     to.addEventListener('change', renderPicker);
     renderPicker();
     update();
+    void applyFont();
 
     const run = async () => {
       go.disabled = true;
@@ -511,7 +630,11 @@ export class App {
           if (!r.ok) throw new Error(`${url} を読み込めませんでした`);
           return new Uint8Array(await r.arrayBuffer());
         };
-        const [fontBytes, subsetWasm, frontJpeg, backJpeg] = await Promise.all([
+        const fontDef = TITLE_FONTS.find((f) => f.id === fontId)!;
+        const bodyDef = BODY_FONTS.find((f) => f.id === bodyFontId)!;
+        const [bodyFontBytes, titleFontBytes, fontBytes, subsetWasm, frontJpeg, backJpeg] = await Promise.all([
+          this.loadTitleFont(bodyDef),
+          covers.checked ? this.loadTitleFont(fontDef) : Promise.resolve(null),
           fetchBytes('./fonts/NotoSansJP-Regular.ttf'),
           fetchBytes(subsetWasmUrl),
           covers.checked ? fetchBytes(`./covers/${COVER_ARTS[set.front].file}`) : Promise.resolve(null),
@@ -528,6 +651,8 @@ export class App {
           to: to.value,
           folio: folio.checked,
           fontBytes,
+          titleFontBytes,
+          bodyFontBytes,
           subsetWasm,
           coverArt: covers.checked ? { front: art(set.front, frontJpeg), back: art(set.back, backJpeg) } : undefined,
           transformPhoto: brighten.checked ? (b) => brightenJpeg(b, DEFAULT_BRIGHTEN) : undefined,
@@ -563,6 +688,13 @@ export class App {
         h('p', { class: 'small muted' }, 'A5（148×210mm）、塗り足し3mm込み、1日1ページ。製本直送.com に入稿できる形で書き出します。'),
         h('div', { class: 'two' }, row('はじめの日', from), row('おわりの日', to)),
         row('タイトル（表紙）', title),
+        row('表紙の文字のフォント', fontSelect),
+        fontNote,
+        fontUpload,
+        fontFile,
+        row('本文と日付のフォント', bodyFontSelect),
+        bodyFontNote,
+        bodySample,
         row('製本のしかた', binding),
         check(covers, '表紙と裏表紙を付ける（表紙自動コース）', '1ページ目が表紙、最後のページが裏表紙になります。中綴じで外すと表紙不要コース向けになります。'),
         coverBox,

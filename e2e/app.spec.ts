@@ -127,6 +127,18 @@ test('一覧・記録・書き出しの画面写真と、PDF の書き出し', a
   await expect(page.locator('.summary')).toHaveText('7日分 → 全10ページ（表紙・裏表紙＋本文8ページ、うち白紙1ページ）');
   await page.locator('#binding').selectOption('perfect');
 
+  // フォントを選ぶ（選んだものだけ読み込まれる）
+  const fontRequests: string[] = [];
+  page.on('request', (r) => { if (r.url().includes('/fonts/extra/')) fontRequests.push(decodeURIComponent(r.url())); });
+  await page.locator('#title-font').selectOption('kohaku');
+  await page.locator('#body-font').selectOption('aiko');
+  await expect(page.locator('.font-sample')).toHaveCSS('font-family', /pd-title-aiko/);
+  await expect(page.locator('.cp-frame').first()).toHaveCSS('font-family', /pd-title-kohaku/);
+  expect(fontRequests.some((u) => u.endsWith('Kohakutou-U.otf'))).toBe(true);
+  expect(fontRequests.some((u) => u.endsWith('AikoWeb.otf'))).toBe(true);
+  expect(fontRequests.some((u) => u.includes('asago'))).toBe(false);
+  await page.screenshot({ path: `${SHOTS}/07-export-fonts.png`, fullPage: true });
+
   await page.getByRole('button', { name: 'PDFを作る' }).click();
   const link = page.getByRole('link', { name: 'PDFを保存する' });
   await expect(link).toBeVisible({ timeout: 90_000 });

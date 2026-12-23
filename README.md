@@ -85,4 +85,10 @@ python3 scripts/check_pdf.py some.pdf --binding perfect --covers
 
 ## フォント
 
-`public/fonts/NotoSansJP-Regular.ttf` は Noto Sans JP（SIL Open Font License 1.1、`public/fonts/OFL.txt`）です。PDF には使った文字だけのサブセットを埋め込みます。
+- `public/fonts/NotoSansJP-Regular.ttf` は Noto Sans JP（SIL Open Font License 1.1、`public/fonts/OFL.txt`）です。PDF には使った文字だけのサブセットを埋め込みます。
+- 書き出し画面で、表紙のタイトルと期間のフォント（OSのフォント／あさご本丸ゴシック／クッキーあんどクリーム／こはくとう）と、本文と日付のフォント（デフォルト／フロップデザインフォント／Aiko／クッキーあんどクリーム B）を別々に選べます。ファイルは `public/fonts/extra/` にあり、選んだものだけを読み込みます。選択は端末に覚えます。
+- 「OSのフォント」と「デフォルト」は、PDF では Noto Sans JP を使います（ブラウザからは OS のフォントファイルを読めないため）。
+- 選んだフォントにない字（漢字・数字・句読点など）は、1文字ずつ Noto Sans JP で補います。補う字は、選んだフォントのかなの字面に合わせて大きさと高さを調整し、太いフォント（OS/2 の太さが 400 より大きい）では細い縁取りで太らせます。
+- 選んだフォントの字は、PDF ではアウトライン（図形）にして描きます。これらは CFF の OpenType で、pdf-lib では種類の食い違いなく埋め込めないためです（製本直送.com も、埋め込めないフォントはアウトライン化するよう案内しています）。同じ字は1回だけ図形にして使い回します。輪郭は HarfBuzz（harfbuzzjs）で取り出します。
+- フォントの置き場所を変える時は、config.json に `fontBaseUrl`（例: `"./fonts/extra/"`）か、`titleFonts`（`{"asago": "https://…/asago.otf"}` のようにフォントの ID ごとの URL）を書きます。見つからない時は画面でファイルを選ぶと、Google ドライブの「写真日記」フォルダに保存して、次からそこから読みます。
+- フロップデザインフォントWEB.otf は、漢字6720字と「。、」「」」に字の番号はありますが輪郭が空です。そのため、これらは Noto Sans JP で補っています。

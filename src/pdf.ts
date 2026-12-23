@@ -8,6 +8,8 @@ import { normalizeText } from './text';
 import { wrapText } from './wrap';
 import type { PrintEntry } from './types';
 import type { CoverArt, Frame } from './coverDesign';
+import { GlyphCache, mixedFace, type OutlineFont, type TextFace } from './textface';
+import { openOutlineFont } from './hbfont';
 
 export interface BuildOptions {
   entries: PrintEntry[];
@@ -24,6 +26,10 @@ export interface BuildOptions {
   folio: boolean;
   /** Noto Sans JP（TrueType）全体 */
   fontBytes: Uint8Array;
+  /** 表紙・裏表紙のタイトルと期間のフォント（OpenType/TrueType）。ない字は Noto Sans JP で補う */
+  titleFontBytes?: Uint8Array | null;
+  /** 日記の本文と日付のフォント。ない字は Noto Sans JP で補う */
+  bodyFontBytes?: Uint8Array | null;
   /** harfbuzzjs の harfbuzz-subset.wasm */
   subsetWasm: Uint8Array | ArrayBuffer;
   /** 写真を埋め込む前に加工する（明るさ補正など）。JPEG を返す。 */
@@ -65,13 +71,13 @@ export interface TextLayout {
 }
 
 /** 文章を本文枠に収める。入らなければ文字を小さくし、最後は改行を詰める。 */
-export function layoutText(text: string, font: PDFFont): TextLayout {
+export function layoutText(text: string, face: Pick<TextFace, 'width'>): TextLayout {
   const boxW = mm(DIARY.text.w);
   const boxH = mm(DIARY.text.h);
   const attempt = (t: string): TextLayout | null => {
     for (let size = DIARY.textSize; size >= DIARY.minTextSize; size -= 0.5) {
       const lineGap = size * DIARY.lineHeight;
-      const lines = wrapText(t, boxW, (s) => font.widthOfTextAtSize(s, size));
+      const lines = wrapText(t, boxW, (s) => face.width(s, size));
       if (lines.length * lineGap <= boxH + 0.01) return { size, lineGap, lines };
     }
     return null;
@@ -80,14 +86,14 @@ export function layoutText(text: string, font: PDFFont): TextLayout {
   if (r) return r;
   const size = DIARY.minTextSize;
   const lineGap = size * DIARY.lineHeight;
-  const lines = wrapText(text.replace(/\n+/g, '　'), boxW, (s) => font.widthOfTextAtSize(s, size));
+  const lines = wrapText(text.replace(/\n+/g, '　'), boxW, (s) => face.width(s, size));
   return { size, lineGap, lines: lines.slice(0, Math.floor(boxH / lineGap)) };
 }
 
-function drawCentered(page: PDFPage, text: string, font: PDFFont, size: number, yFromTopMm: number, color = INK) {
-  const w = font.widthOfTextAtSize(text, size);
+function drawCentered(page: PDFPage, text: string, cf: TextFace, size: number, yFromTopMm: number, color = INK) {
+  const w = cf.width(text, size);
   const p = trimTopLeftToPdf(0, yFromTopMm);
-  page.drawText(text, { x: TRIM_BOX.x + (TRIM_BOX.width - w) / 2, y: p.y, size, font, color });
+  cf.draw(page, text, { x: TRIM_BOX.x + (TRIM_BOX.width - w) / 2, y: p.y, size, color });
 }
 
 export async function buildDiaryPdf(opts: BuildOptions): Promise<BuildResult> {
@@ -108,9 +114,19 @@ export async function buildDiaryPdf(opts: BuildOptions): Promise<BuildResult> {
   const subset = await loadSubsetter(opts.subsetWasm as BufferSource);
   const fontBytes = subset(opts.fontBytes, used);
 
+  // 表紙のフォント: 字はアウトライン（図形）にして描く。CFF の OpenType を CID フォントとして埋め込むと
+  // 種類が食い違う（pdf-lib の制約）ため。製本直送.com も埋め込めないフォントはアウトライン化を求めている。
+  // 選んだフォントは HarfBuzz で開いて、字形の輪郭を取り出す
+  const titleOutline = opts.covers && opts.titleFontBytes ? await openOutlineFont(opts.titleFontBytes) : null;
+  const bodyOutline = opts.bodyFontBytes ? await openOutlineFont(opts.bodyFontBytes) : null;
+
   const doc = await PDFDocument.create();
   doc.registerFontkit(fontkit);
   const font = await doc.embedFont(fontBytes, { subset: false });
+  const glyphs = new GlyphCache(doc);
+  const metric = full as unknown as OutlineFont;
+  const cf = mixedFace(titleOutline, font, metric, glyphs, 'title');
+  const bf = mixedFace(bodyOutline, font, metric, glyphs, 'body');
   doc.setTitle(opts.title || '写真日記');
   doc.setCreator('photo-diary');
   doc.setProducer('photo-diary (pdf-lib)');
@@ -130,12 +146,12 @@ export async function buildDiaryPdf(opts: BuildOptions): Promise<BuildResult> {
     const front = opts.coverArt?.front;
     if (front) {
       const rect = await drawFullBleed(doc, cover, front);
-      drawFrontText(cover, font, title, period, rect, front);
+      drawFrontText(cover, cf, title, period, rect, front);
     } else {
       let size = 26;
-      while (size > 12 && font.widthOfTextAtSize(title, size) > mm(118)) size -= 1;
-      drawCentered(cover, title, font, size, 88);
-      drawCentered(cover, period, font, 11, 102, SUB);
+      while (size > 12 && cf.width(title, size) > mm(118)) size -= 1;
+      drawCentered(cover, title, cf, size, 88);
+      drawCentered(cover, period, cf, 11, 102, SUB);
     }
   }
 
@@ -144,7 +160,7 @@ export async function buildDiaryPdf(opts: BuildOptions): Promise<BuildResult> {
   for (const [idx, entry] of entries.entries()) {
     const page = newPage();
     const date = trimTopLeftToPdf(DIARY.marginX, DIARY.dateTop + 4);
-    page.drawText(formatJa(entry.date), { x: date.x, y: date.y, size: DIARY.dateSize, font, color: INK });
+    bf.draw(page, formatJa(entry.date), { x: date.x, y: date.y, size: DIARY.dateSize, color: INK });
 
     if (entry.photo) {
       const bytes = opts.transformPhoto ? await opts.transformPhoto(entry.photo.jpeg) : entry.photo.jpeg;
@@ -156,12 +172,12 @@ export async function buildDiaryPdf(opts: BuildOptions): Promise<BuildResult> {
       page.drawImage(img, { x, y, width, height });
     }
 
-    const t = layoutText(texts[idx], font);
+    const t = layoutText(texts[idx], bf);
     const top = trimTopLeftToPdf(DIARY.text.x, DIARY.text.y);
     t.lines.forEach((line, i) => {
       if (!line) return;
       // 1行目のベースラインは枠の上端から size 分下
-      page.drawText(line, { x: top.x, y: top.y - t.size - i * t.lineGap, size: t.size, font, color: INK });
+      bf.draw(page, line, { x: top.x, y: top.y - t.size - i * t.lineGap, size: t.size, color: INK });
     });
 
     if (opts.folio) drawFolio(page, font, pageNo);
@@ -177,13 +193,13 @@ export async function buildDiaryPdf(opts: BuildOptions): Promise<BuildResult> {
     const back = newPage();
     if (opts.coverArt?.back) {
       const rect = await drawFullBleed(doc, back, opts.coverArt.back);
-      drawBackText(back, font, opts.from, opts.to, rect, opts.coverArt.back);
+      drawBackText(back, cf, opts.from, opts.to, rect, opts.coverArt.back);
     }
   }
 
   doc.catalog.set(PDFName.of('PageLayout'), PDFName.of('TwoPageRight'));
   await doc.flush();
-  markSubsetFont(doc, font);
+  markSubsetFont(doc, font, 0);
   const bytes = await doc.save({ useObjectStreams: false });
   return { bytes, plan };
 }
@@ -196,8 +212,8 @@ function drawFolio(page: PDFPage, font: PDFFont, n: number) {
 }
 
 /** サブセットしたフォントの名前に「ABCDEF+」形式のタグを付ける（PDF の決まり）。 */
-function markSubsetFont(doc: PDFDocument, font: PDFFont) {
-  const tag = 'PDIARY'.split('').map((c, i) => String.fromCharCode(65 + ((c.charCodeAt(0) + i * 7) % 26))).join('');
+function markSubsetFont(doc: PDFDocument, font: PDFFont, index: number) {
+  const tag = 'PDIARY'.split('').map((c, i) => String.fromCharCode(65 + ((c.charCodeAt(0) + i * 7 + index * 3) % 26))).join('');
   const type0 = doc.context.lookup(font.ref, PDFDict);
   const rename = (dict: PDFDict, key: string) => {
     const v = dict.get(PDFName.of(key));
@@ -212,6 +228,10 @@ function markSubsetFont(doc: PDFDocument, font: PDFFont) {
   rename(cid, 'BaseFont');
   const desc = cid.lookup(PDFName.of('FontDescriptor'), PDFDict);
   rename(desc, 'FontName');
+  // pdf-lib は CFF の OpenType（.otf）をファイルごと入れるのに、種類を CIDFontType0C（生の CFF）と書く。
+  // 中身に合わせて OpenType にする（PDF 1.6 以降の書き方）。
+  const ff3 = desc.lookup(PDFName.of('FontFile3'));
+  if (ff3 && 'dict' in (ff3 as any)) (ff3 as any).dict.set(PDFName.of('Subtype'), PDFName.of('OpenType'));
 }
 
 interface Rect { x: number; y: number; width: number; height: number }
@@ -248,39 +268,39 @@ const TEXT_COLORS = {
   white: { main: rgb(1, 1, 1), sub: rgb(0.9, 0.9, 0.92) },
 };
 
-function drawFrontText(page: PDFPage, font: PDFFont, title: string, period: string, frame: Rect, art: CoverArt) {
+function drawFrontText(page: PDFPage, cf: TextFace, title: string, period: string, frame: Rect, art: CoverArt) {
   const C = TEXT_COLORS[art.color];
-  if (art.writing === 'vertical') return drawFrontVertical(page, font, title, period, frame, C);
+  if (art.writing === 'vertical') return drawFrontVertical(page, cf, title, period, frame, C);
   const box = clampToSafe(frame, mm(7));
   const periodSize = 8.5;
   const gap = mm(4);
   let size = 26;
   let lines: string[] = [];
-  const fits = (s: number) => (t: string) => font.widthOfTextAtSize(t, s);
+  const fits = (s: number) => (t: string) => cf.width(t, s);
   // 1行に入らなければ、空白で区切って行に分ける（語の途中で折り返さない）
   const words = title.split(/\s+/).filter(Boolean);
   for (; size >= 10; size -= 1) {
-    lines = font.widthOfTextAtSize(title, size) <= box.width || size > 18 ? [title] : words;
+    lines = cf.width(title, size) <= box.width || size > 18 ? [title] : words;
     lines = lines.flatMap((l) => wrapText(l, box.width, fits(size)));
     const total = lines.length * size * 1.35 + gap + periodSize;
     if (total <= box.height && lines.length <= 3 && (lines.length === 1 || size <= 18)) break;
   }
   const blockH = lines.length * size * 1.35 - size * 0.35 + gap + periodSize;
   let y = box.y + (box.height + blockH) / 2 - size;
-  const xOf = (t: string, s: number) => (art.align === 'left' ? box.x : box.x + (box.width - font.widthOfTextAtSize(t, s)) / 2);
+  const xOf = (t: string, s: number) => (art.align === 'left' ? box.x : box.x + (box.width - cf.width(t, s)) / 2);
   for (const l of lines) {
-    page.drawText(l, { x: xOf(l, size), y, size, font, color: C.main });
+    cf.draw(page, l, { x: xOf(l, size), y, size, color: C.main });
     y -= size * 1.35;
   }
   y += size * 1.35 - gap - periodSize;
-  page.drawText(period, { x: xOf(period, periodSize), y, size: periodSize, font, color: C.sub });
+  cf.draw(page, period, { x: xOf(period, periodSize), y, size: periodSize, color: C.sub });
 }
 
 /**
  * 縦書きのタイトル。空白で区切った語を右から左へ列にする（2列目以降は小さく）。
  * 数字の連続は縦中横（1文字分の幅に横に並べる）。期間は枠の下に横書きで小さく入れる。
  */
-function drawFrontVertical(page: PDFPage, font: PDFFont, title: string, period: string, frame: Rect, C: { main: RGB; sub: RGB }) {
+function drawFrontVertical(page: PDFPage, cf: TextFace, title: string, period: string, frame: Rect, C: { main: RGB; sub: RGB }) {
   const box = clampToSafe(frame, mm(5));
   const periodSize = 7;
   const periodLines = period.split(' 〜 ').map((p, i) => (i ? '〜 ' + p : p));
@@ -307,15 +327,15 @@ function drawFrontVertical(page: PDFPage, font: PDFFont, title: string, period: 
       if (/^[0-9A-Za-z]+$/.test(t)) {
         // 縦中横: 1文字分の幅に収める
         let ts = s;
-        while (ts > 3 && font.widthOfTextAtSize(t, ts) > s * 0.95) ts -= 0.25;
-        page.drawText(t, { x: cx - font.widthOfTextAtSize(t, ts) / 2, y: y + (s - ts) * 0.35, size: ts, font, color: C.main });
+        while (ts > 3 && cf.width(t, ts) > s * 0.95) ts -= 0.25;
+        cf.draw(page, t, { x: cx - cf.width(t, ts) / 2, y: y + (s - ts) * 0.35, size: ts, color: C.main });
       } else {
         const rot = /[ー〜～—…‥]/.test(t);
-        const w = font.widthOfTextAtSize(t, s);
+        const w = cf.width(t, s);
         if (rot) {
-          page.drawText(t, { x: cx - s * 0.35, y: y + s * 0.85, size: s, font, color: C.main, rotate: degrees(-90) });
+          cf.draw(page, t, { x: cx - s * 0.35, y: y + s * 0.85, size: s, color: C.main, rotate: degrees(-90) });
         } else {
-          page.drawText(t, { x: cx - w / 2, y, size: s, font, color: C.main });
+          cf.draw(page, t, { x: cx - w / 2, y, size: s, color: C.main });
         }
       }
       y -= s * 1.08;
@@ -325,25 +345,25 @@ function drawFrontVertical(page: PDFPage, font: PDFFont, title: string, period: 
   let py = box.y + periodH - mm(4) - periodSize;
   for (const l of periodLines) {
     let ps = periodSize;
-    while (ps > 5 && font.widthOfTextAtSize(l, ps) > box.width) ps -= 0.25;
-    page.drawText(l, { x: box.x + (box.width - font.widthOfTextAtSize(l, ps)) / 2, y: py, size: ps, font, color: C.sub });
+    while (ps > 5 && cf.width(l, ps) > box.width) ps -= 0.25;
+    cf.draw(page, l, { x: box.x + (box.width - cf.width(l, ps)) / 2, y: py, size: ps, color: C.sub });
     py -= periodSize * 1.5;
   }
 }
 
-function drawBackText(page: PDFPage, font: PDFFont, from: string, to: string, frame: Rect, art: CoverArt) {
+function drawBackText(page: PDFPage, cf: TextFace, from: string, to: string, frame: Rect, art: CoverArt) {
   if (frame.width <= 0 || frame.height <= 0) return; // 文字を入れない素材
   const box = clampToSafe(frame, mm(5));
   const oneLine = `${formatJaShort(from)} 〜 ${formatJaShort(to)}`;
   let lines = [oneLine];
   let size = 9;
-  if (font.widthOfTextAtSize(oneLine, size) > box.width) lines = [formatJaShort(from), `〜 ${formatJaShort(to)}`];
-  while (size > 6 && lines.some((l) => font.widthOfTextAtSize(l, size) > box.width)) size -= 0.5;
+  if (cf.width(oneLine, size) > box.width) lines = [formatJaShort(from), `〜 ${formatJaShort(to)}`];
+  while (size > 6 && lines.some((l) => cf.width(l, size) > box.width)) size -= 0.5;
   const lh = size * 1.6;
   let y = box.y + (box.height + lines.length * lh - (lh - size)) / 2 - size;
   for (const l of lines) {
-    const x = art.align === 'left' ? box.x : box.x + (box.width - font.widthOfTextAtSize(l, size)) / 2;
-    page.drawText(l, { x, y, size, font, color: TEXT_COLORS[art.color].main });
+    const x = art.align === 'left' ? box.x : box.x + (box.width - cf.width(l, size)) / 2;
+    cf.draw(page, l, { x, y, size, color: TEXT_COLORS[art.color].main });
     y -= lh;
   }
 }
