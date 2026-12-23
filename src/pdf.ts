@@ -1,4 +1,4 @@
-import { PDFDict, PDFDocument, PDFFont, PDFName, PDFPage, degrees, rgb } from 'pdf-lib';
+import { PDFDict, PDFDocument, PDFFont, PDFName, PDFPage, degrees, rgb, type RGB } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import { loadSubsetter } from './subset';
 import { DIARY, PAGE_H, PAGE_W, SAFE_MM, TRIM_BOX, fitPhoto, mm, trimTopLeftToPdf } from './layout';
@@ -105,7 +105,7 @@ export async function buildDiaryPdf(opts: BuildOptions): Promise<BuildResult> {
   addChars(title + period + '0123456789〓〜　 ');
   entries.forEach((e) => addChars(formatJa(e.date)));
   texts.forEach(addChars);
-  const subset = await loadSubsetter(opts.subsetWasm);
+  const subset = await loadSubsetter(opts.subsetWasm as BufferSource);
   const fontBytes = subset(opts.fontBytes, used);
 
   const doc = await PDFDocument.create();
@@ -242,10 +242,15 @@ function clampToSafe(r: Rect, pad: number): Rect {
   return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
 }
 
-const NAVY = rgb(0.13, 0.18, 0.38);
+const TEXT_COLORS = {
+  navy: { main: rgb(0.13, 0.18, 0.38), sub: rgb(0.35, 0.37, 0.45) },
+  gray: { main: rgb(0.22, 0.23, 0.27), sub: rgb(0.32, 0.33, 0.37) },
+  white: { main: rgb(1, 1, 1), sub: rgb(0.9, 0.9, 0.92) },
+};
 
 function drawFrontText(page: PDFPage, font: PDFFont, title: string, period: string, frame: Rect, art: CoverArt) {
-  if (art.writing === 'vertical') return drawFrontVertical(page, font, title, period, frame);
+  const C = TEXT_COLORS[art.color];
+  if (art.writing === 'vertical') return drawFrontVertical(page, font, title, period, frame, C);
   const box = clampToSafe(frame, mm(7));
   const periodSize = 8.5;
   const gap = mm(4);
@@ -264,18 +269,18 @@ function drawFrontText(page: PDFPage, font: PDFFont, title: string, period: stri
   let y = box.y + (box.height + blockH) / 2 - size;
   const xOf = (t: string, s: number) => (art.align === 'left' ? box.x : box.x + (box.width - font.widthOfTextAtSize(t, s)) / 2);
   for (const l of lines) {
-    page.drawText(l, { x: xOf(l, size), y, size, font, color: NAVY });
+    page.drawText(l, { x: xOf(l, size), y, size, font, color: C.main });
     y -= size * 1.35;
   }
   y += size * 1.35 - gap - periodSize;
-  page.drawText(period, { x: xOf(period, periodSize), y, size: periodSize, font, color: SUB });
+  page.drawText(period, { x: xOf(period, periodSize), y, size: periodSize, font, color: C.sub });
 }
 
 /**
  * 縦書きのタイトル。空白で区切った語を右から左へ列にする（2列目以降は小さく）。
  * 数字の連続は縦中横（1文字分の幅に横に並べる）。期間は枠の下に横書きで小さく入れる。
  */
-function drawFrontVertical(page: PDFPage, font: PDFFont, title: string, period: string, frame: Rect) {
+function drawFrontVertical(page: PDFPage, font: PDFFont, title: string, period: string, frame: Rect, C: { main: RGB; sub: RGB }) {
   const box = clampToSafe(frame, mm(5));
   const periodSize = 7;
   const periodLines = period.split(' 〜 ').map((p, i) => (i ? '〜 ' + p : p));
@@ -303,14 +308,14 @@ function drawFrontVertical(page: PDFPage, font: PDFFont, title: string, period: 
         // 縦中横: 1文字分の幅に収める
         let ts = s;
         while (ts > 3 && font.widthOfTextAtSize(t, ts) > s * 0.95) ts -= 0.25;
-        page.drawText(t, { x: cx - font.widthOfTextAtSize(t, ts) / 2, y: y + (s - ts) * 0.35, size: ts, font, color: NAVY });
+        page.drawText(t, { x: cx - font.widthOfTextAtSize(t, ts) / 2, y: y + (s - ts) * 0.35, size: ts, font, color: C.main });
       } else {
         const rot = /[ー〜～—…‥]/.test(t);
         const w = font.widthOfTextAtSize(t, s);
         if (rot) {
-          page.drawText(t, { x: cx - s * 0.35, y: y + s * 0.85, size: s, font, color: NAVY, rotate: degrees(-90) });
+          page.drawText(t, { x: cx - s * 0.35, y: y + s * 0.85, size: s, font, color: C.main, rotate: degrees(-90) });
         } else {
-          page.drawText(t, { x: cx - w / 2, y, size: s, font, color: NAVY });
+          page.drawText(t, { x: cx - w / 2, y, size: s, font, color: C.main });
         }
       }
       y -= s * 1.08;
@@ -321,7 +326,7 @@ function drawFrontVertical(page: PDFPage, font: PDFFont, title: string, period: 
   for (const l of periodLines) {
     let ps = periodSize;
     while (ps > 5 && font.widthOfTextAtSize(l, ps) > box.width) ps -= 0.25;
-    page.drawText(l, { x: box.x + (box.width - font.widthOfTextAtSize(l, ps)) / 2, y: py, size: ps, font, color: SUB });
+    page.drawText(l, { x: box.x + (box.width - font.widthOfTextAtSize(l, ps)) / 2, y: py, size: ps, font, color: C.sub });
     py -= periodSize * 1.5;
   }
 }
@@ -338,7 +343,7 @@ function drawBackText(page: PDFPage, font: PDFFont, from: string, to: string, fr
   let y = box.y + (box.height + lines.length * lh - (lh - size)) / 2 - size;
   for (const l of lines) {
     const x = art.align === 'left' ? box.x : box.x + (box.width - font.widthOfTextAtSize(l, size)) / 2;
-    page.drawText(l, { x, y, size, font, color: rgb(0.3, 0.3, 0.35) });
+    page.drawText(l, { x, y, size, font, color: TEXT_COLORS[art.color].main });
     y -= lh;
   }
 }

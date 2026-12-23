@@ -78,5 +78,6 @@ function wrapParagraph(para: string, maxWidth: number, measure: (s: string) => n
     width += w;
   }
   if (cur.length) lines.push(cur);
-  return lines.map((l) => l.join(''));
+  // 行末の半角空白は落とす（全角空白は意図した字下げなどのことがあるので残す）
+  return lines.map((l) => l.join('').replace(/ +$/, ''));
 }

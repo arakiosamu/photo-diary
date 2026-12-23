@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: 依存関係
+        run: |
+          npm ci
+          pip install -r requirements-dev.txt
+          sudo apt-get update && sudo apt-get install -y poppler-utils
+      - name: 型チェックとビルド
+        run: npm run build
+      - name: ユニットテスト
+        run: npm test
+      - name: 見本PDFを作って入稿仕様をチェック
+        run: PNG=0 bash scripts/verify-samples.sh
+      - name: ブラウザのテスト（偽の Google ログインと Drive）
+        run: |
+          npx playwright install --with-deps chromium
+          npx playwright test
+      - name: ブラウザで書き出したPDFをチェック
+        run: python3 scripts/check_pdf.py artifacts/browser-export.pdf --binding perfect --covers
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: samples
+          path: |
+            artifacts/*.pdf
+            artifacts/screenshots/
+          retention-days: 14

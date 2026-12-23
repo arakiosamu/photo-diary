@@ -5,17 +5,14 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import jpeg from 'jpeg-js';
 import { buildDiaryPdf } from '../src/pdf';
 import { applyLut, brightenLut, DEFAULT_BRIGHTEN } from '../src/color';
-import { COVER_ARTS, COVER_SETS } from '../src/coverDesign';
+import { COVER_ARTS, COVER_KEYS, COVER_SETS, coverArt } from '../src/coverDesign';
 import type { CoverArt } from '../src/coverDesign';
 import { sampleEntries } from './sample-data';
 
 const read = (rel: string) => new Uint8Array(readFileSync(new URL(rel, import.meta.url)));
 const font = read('../public/fonts/NotoSansJP-Regular.ttf');
 const subsetWasm = read('../node_modules/harfbuzzjs/dist/harfbuzz-subset.wasm');
-const art = (key: string): CoverArt => {
-  const spec = COVER_ARTS[key];
-  return { jpeg: read(`../public/covers/${spec.file}`), frame: spec.frame, writing: spec.writing, align: spec.align };
-};
+const art = (key: string): CoverArt => coverArt(key, read(`../public/covers/${COVER_ARTS[key].file}`));
 
 const entries = sampleEntries();
 mkdirSync('artifacts', { recursive: true });
@@ -43,11 +40,20 @@ const variants = [
     binding: 'perfect' as const,
     covers: true,
     coverArt: {
-      front: { ...art('B'), jpeg: read('../assets/web/sozai_B_480.jpg') },
-      back: { ...art('C'), jpeg: read('../assets/web/sozai_C_480.jpg') },
+      front: coverArt('B', read('../assets/web/sozai_B_480.jpg')),
+      back: coverArt('C', read('../assets/web/sozai_C_480.jpg')),
     },
     transformPhoto: undefined,
   },
+  // 素材ごとの見本: 同じ素材を表紙と裏表紙の両方に使い、文字の置き方を確かめる
+  ...COVER_KEYS.map((key) => ({
+    file: `artifacts/cover-${key}.pdf`,
+    label: `素材${key}を表紙・裏表紙に`,
+    binding: 'perfect' as const,
+    covers: true,
+    coverArt: { front: art(key), back: art(key) },
+    transformPhoto: undefined,
+  })),
   { file: 'artifacts/sample-saddle.pdf', label: '中綴じ・表紙なし', binding: 'saddle' as const, covers: false, coverArt: undefined, transformPhoto: undefined },
 ];
 for (const v of variants) {

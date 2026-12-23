@@ -7,3 +7,4 @@ playwright-report/
 public/config.json
 __pycache__/
 .venv/
+local-fonts/

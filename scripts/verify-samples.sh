@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 PY=${PYTHON:-python3}
 npx tsx scripts/make-sample-pdf.ts
 status=0
-for f in artifacts/sample-set*.pdf; do
+for f in artifacts/sample-set*.pdf artifacts/cover-*.pdf; do
   $PY scripts/check_pdf.py "$f" --binding perfect --covers || status=1
 done
 $PY scripts/check_pdf.py artifacts/sample-saddle.pdf --binding saddle || status=1
@@ -19,6 +19,14 @@ if [ "${PNG:-1}" = "1" ] && command -v pdftoppm >/dev/null; then
     b=$(basename "$f" .pdf)
     mkdir -p "artifacts/pages/$b"
     pdftoppm -r 80 -png "$f" "artifacts/pages/$b/page"
+  done
+  # 素材ごとの表紙と裏表紙
+  mkdir -p artifacts/pages/covers
+  for f in artifacts/cover-*.pdf; do
+    k=$(basename "$f" .pdf | sed 's/cover-//')
+    n=$(pdfinfo "$f" | awk '/^Pages:/{print $2}')
+    pdftoppm -r 80 -png -f 1 -l 1 -singlefile "$f" "artifacts/pages/covers/${k}-front"
+    pdftoppm -r 80 -png -f "$n" -l "$n" -singlefile "$f" "artifacts/pages/covers/${k}-back"
   done
 fi
 exit $status
