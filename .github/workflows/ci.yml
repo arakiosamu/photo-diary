@@ -33,7 +33,9 @@ jobs:
           npx playwright install --with-deps chromium
           npx playwright test
       - name: ブラウザで書き出したPDFをチェック
-        run: python3 scripts/check_pdf.py artifacts/browser-export.pdf --binding perfect --covers
+        run: |
+          python3 scripts/check_pdf.py artifacts/browser-export.pdf --binding perfect --covers
+          python3 scripts/check_pdf.py artifacts/browser-export-sakura.pdf --binding saddle --covers
       - uses: actions/upload-artifact@v4
         if: always()
         with:

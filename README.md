@@ -86,9 +86,19 @@ python3 scripts/check_pdf.py some.pdf --binding perfect --covers
 ## フォント
 
 - `public/fonts/NotoSansJP-Regular.ttf` は Noto Sans JP（SIL Open Font License 1.1、`public/fonts/OFL.txt`）です。PDF には使った文字だけのサブセットを埋め込みます。
-- 書き出し画面で、表紙のタイトルと期間のフォント（OSのフォント／あさご本丸ゴシック／クッキーあんどクリーム／こはくとう）と、本文と日付のフォント（デフォルト／フロップデザインフォント／Aiko／クッキーあんどクリーム B）を別々に選べます。ファイルは `public/fonts/extra/` にあり、選んだものだけを読み込みます。選択は端末に覚えます。
+- 書き出し画面で、表紙のタイトルと期間のフォント（OSのフォント／あさご本丸ゴシック／クッキーあんどクリーム／こはくとう）と、本文と日付のフォント（デフォルト／フロップデザインフォント／Aiko／クッキーあんどクリーム B／AMAYADORI／CinemaTime／SAKURA）を別々に選べます。ファイルは `public/fonts/extra/` にあり、選んだものだけを読み込みます。選択は端末に覚えます。
 - 「OSのフォント」と「デフォルト」は、PDF では Noto Sans JP を使います（ブラウザからは OS のフォントファイルを読めないため）。
 - 選んだフォントにない字（漢字・数字・句読点など）は、1文字ずつ Noto Sans JP で補います。補う字は、選んだフォントのかなの字面に合わせて大きさと高さを調整し、太いフォント（OS/2 の太さが 400 より大きい）では細い縁取りで太らせます。
 - 選んだフォントの字は、PDF ではアウトライン（図形）にして描きます。これらは CFF の OpenType で、pdf-lib では種類の食い違いなく埋め込めないためです（製本直送.com も、埋め込めないフォントはアウトライン化するよう案内しています）。同じ字は1回だけ図形にして使い回します。輪郭は HarfBuzz（harfbuzzjs）で取り出します。
 - フォントの置き場所を変える時は、config.json に `fontBaseUrl`（例: `"./fonts/extra/"`）か、`titleFonts`（`{"asago": "https://…/asago.otf"}` のようにフォントの ID ごとの URL）を書きます。見つからない時は画面でファイルを選ぶと、Google ドライブの「写真日記」フォルダに保存して、次からそこから読みます。
 - フロップデザインフォントWEB.otf は、漢字6720字と「。、」「」」に字の番号はありますが輪郭が空です。そのため、これらは Noto Sans JP で補っています。
+
+### 古い Mac のかなフォント（AMAYADORI・CinemaTime・SAKURA）
+
+- これらは1バイトのフォントで、ひらがなが英数字の文字コードの位置に入っています（JIS かなキーボードの配列。「a」の位置に「ち」、「3」の位置に「あ」など）。フォントファイルは変えずに、アプリの対応表（`src/legacyKana.ts`）で「かな → そのフォントの文字コード」に置き換えて描きます。
+- 対応表の図: [AMAYADORI](docs/legacy-fonts/amayadori.png)・[CinemaTime](docs/legacy-fonts/cinetime.png)・[SAKURA](docs/legacy-fonts/sakura.png)（`npx tsx scripts/legacy-font-chart.ts` で作り直せます）。
+- 清音・濁音・半濁音・小さいかな（ゎ を除く）・ー・、。はどのフォントにもあります。カタカナ・漢字・表にない字は Noto Sans JP で補います。AMAYADORI と CinemaTime の英数字の位置はかななので、英数字も Noto Sans JP で描きます。
+- SAKURA は2つのファイルを1つの候補にしています。ひらがなは SAKURAh.TTF（SAKURAひらがな）、英数字と記号は SAKURA.TTF（全角の英数字も同じ字形）です。
+- AMAYADORI は AMAYA48.TTF を使います。AMAYA72.TTF は同じデザインで、字幅が約3%狭く、黒い部分が約5%少なく、細い線の端の小さな跳ね（48 にある）がないだけです（どちらも太さ 400）。本文の大きさ（7〜10pt）では違いは 0.1〜0.2mm で見分けがつかないので、候補は1つにし、少し黒くて小さい字で読みやすい 48 を選びました（比べた図: [docs/legacy-fonts/amayadori-48-72.png](docs/legacy-fonts/amayadori-48-72.png)）。
+- 使用許諾が fsType 1（埋め込み禁止）なので、PDF にはフォントとして埋め込まず、アウトラインで描きます。
+- 使わない字形: 飾り（SAKURAh の桜など）、重複した字形、SAKURAh の 0x7B・0x7D（⌞ ⌝ の形で「」に見えないため）。
