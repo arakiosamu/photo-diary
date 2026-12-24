@@ -474,12 +474,10 @@ export class App {
       ...BODY_FONTS.map((f) => h('option', { value: f.id }, f.label)),
     ) as HTMLSelectElement;
     fontSel.value = savedFont;
-    const fontNote = h('p', { class: 'small muted', role: 'status' });
     const textPreview = h('div', { class: 'text-preview' });
     let previewSeq = 0;
     const drawPreview = async () => {
       const id = fontSel.value || bookFont.id;
-      fontNote.textContent = BODY_FONTS.find((f) => f.id === id)!.note;
       const seq = ++previewSeq;
       try {
         await this.drawDayText(textPreview, normalizeText(textarea.value), id);
@@ -595,11 +593,10 @@ export class App {
           gallery,
         ),
         h('label', { class: 'field-label', for: 'diary-text' }, '文章'),
-        h('div', { class: 'field font-row' }, h('label', { for: 'day-font' }, '文章のフォント'), fontSel),
-        fontNote,
         textarea,
         counter,
-        h('p', { class: 'field-label small' }, '印刷での見え方（選んだフォント・幅118mm・10pt・8行まで）'),
+        h('div', { class: 'field font-row' }, h('label', { for: 'day-font' }, '文章のフォント'), fontSel),
+        h('p', { class: 'field-label' }, 'プレビュー'),
         textPreview,
         h('div', { class: 'save-row' }, saveBtn),
         status,

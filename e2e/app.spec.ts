@@ -155,6 +155,7 @@ test('一覧・記録・書き出しの画面写真と、PDF の書き出し', a
   page.on('request', (r) => { if (r.url().includes('/fonts/extra/')) fontRequests.push(decodeURIComponent(r.url())); });
   await page.locator('#title-font').selectOption('kohaku');
   await page.locator('#body-font').selectOption('aiko');
+  await expect.poll(() => fontRequests.some((u) => u.endsWith('AikoWeb.otf'))).toBe(true);
   await expect(page.locator('.font-sample[data-font="aiko"] svg use').first()).toBeAttached();
   await expect(page.locator('.cp-frame').first()).toHaveCSS('font-family', /pd-title-kohaku/);
   expect(fontRequests.some((u) => u.endsWith('Kohakutou-U.otf'))).toBe(true);
