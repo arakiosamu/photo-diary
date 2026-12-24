@@ -326,3 +326,85 @@ test('スマホの幅（360px）: 一覧のカードの文章はカードの幅�
   await expect.poll(() => page.locator('.text-preview svg g').count()).toBe(3);
   await expect.poll(() => page.locator('.text-preview svg g').nth(1).locator('use').count()).toBe(0);
 });
+
+test('入力欄で改行とスペースを薄い記号で見せる（Android Chrome・iPhone の WebKit）。記号は表示だけで、文章には入らない', async ({ page, browserName }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  const gas = new GasSandbox();
+  await setupMocks(page, gas);
+  await page.goto('./#/day/2026-12-22');
+  const ta = page.locator('#diary-text');
+  const text = '今日は 晴れ。　公園まで歩いた。\n帰りにパン屋で温かいスープを買って、家でゆっくり飲んだ。ABC def ghi jkl mno pqr\n\n最後の行';
+  await ta.fill(text);
+  await expect(ta).toHaveValue(text);
+  const mirror = page.locator('.ws-mirror');
+  await expect(mirror.locator('.ws-sp')).toHaveCount(6);
+  await expect(mirror.locator('.ws-zsp')).toHaveCount(1);
+  await expect(mirror.locator('.ws-nl')).toHaveCount(3);
+  // 記号は入力の字数に入らない
+  await expect(page.locator('#counter')).toHaveText(`残り ${200 - [...text].length} 字`);
+
+  // 写しは textarea と同じ所で折り返す（高さと幅が同じ）。字の位置も同じ
+  const geom = async () => page.evaluate(() => {
+    const t = document.querySelector('#diary-text') as HTMLTextAreaElement;
+    const m = document.querySelector('.ws-mirror') as HTMLElement;
+    const tr = t.getBoundingClientRect();
+    const mr = m.getBoundingClientRect();
+    return { th: t.scrollHeight, mh: m.scrollHeight, tw: t.clientWidth, mw: m.clientWidth, dx: mr.left - tr.left, dy: mr.top - tr.top, ts: t.scrollTop, ms: m.scrollTop };
+  });
+  let g = await geom();
+  expect(g.mh).toBe(g.th);
+  expect(g.mw).toBe(g.tw);
+  expect(Math.abs(g.dx)).toBeLessThan(0.5);
+  expect(Math.abs(g.dy)).toBeLessThan(0.5);
+
+  // 字の位置: 最後の行の頭（「最」）の位置が、textarea で選んだ時の位置と同じ行の高さにある
+  const lineOf = await page.evaluate(() => {
+    const m = document.querySelector('.ws-mirror') as HTMLElement;
+    const nls = m.querySelectorAll('.ws-nl');
+    const last = nls[nls.length - 1].getBoundingClientRect();
+    const lh = parseFloat(getComputedStyle(m).lineHeight);
+    const top = m.getBoundingClientRect().top + parseFloat(getComputedStyle(m).paddingTop) + parseFloat(getComputedStyle(m).borderTopWidth);
+    return (last.top - top) / lh;
+  });
+  // 1行目〜（折り返しを含めて）何行目かは整数になる（行の途中にずれていない）
+  expect(Math.abs(lineOf - Math.round(lineOf))).toBeLessThan(0.15);
+
+  // 長くしてスクロールしても、写しが一緒に動く
+  await ta.fill(Array.from({ length: 20 }, (_, i) => `${i + 1}行目 の 文章`).join('\n'));
+  await ta.evaluate((t: HTMLTextAreaElement) => { t.scrollTop = t.scrollHeight; t.dispatchEvent(new Event('scroll')); });
+  await expect.poll(async () => { const x = await geom(); return x.ts > 0 && x.ms === x.ts; }).toBe(true);
+  g = await geom();
+  expect(g.mh).toBe(g.th);
+
+  // 日本語入力の変換中（Chrome のみ CDP で再現できる）: 変換中の字も写し、位置がずれない
+  if (browserName === 'chromium') {
+    await ta.fill('あいう ');
+    await ta.focus();
+    await ta.press('End');
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Input.imeSetComposition', { text: 'へんかん', selectionStart: 4, selectionEnd: 4 });
+    await expect(mirror).toContainText('へんかん');
+    g = await geom();
+    expect(g.mh).toBe(g.th);
+    await cdp.send('Input.insertText', { text: '変換' });
+    await expect(ta).toHaveValue('あいう 変換');
+    await expect(mirror).toContainText('あいう 変換');
+  }
+
+  // 保存する文章・プレビューには記号が入らない
+  await ta.fill('一行目　です\n二行目 です');
+  const save = page.getByRole('button', { name: '保存する' });
+  if (browserName === 'webkit') {
+    // WebKit の iPhone まねでは、この画面の下の方のボタンを Playwright のクリックが押せない（記号を付けない main でも同じ）。キーで押す
+    await save.focus();
+    await page.keyboard.press('Enter');
+  } else {
+    await save.click();
+  }
+  await expect(page.getByText(/保存しました/)).toBeVisible();
+  expect(JSON.parse(new TextDecoder().decode(gas.file('2026-12-22.json')!.bytes)).text).toBe('一行目　です\n二行目 です');
+  await expect(page.locator('.text-preview svg')).toHaveAttribute('aria-label', '一行目　です\n二行目 です');
+  await ta.fill('今日は 晴れ。　公園まで歩いた。\n帰りにパン屋で温かいスープを買った。\n\n最後の行');
+  await ta.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `${SHOTS}/14-whitespace-marks-${browserName}.png` });
+});

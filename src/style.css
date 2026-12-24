@@ -164,3 +164,17 @@ textarea:focus, input:focus, select:focus { outline: 2px solid var(--accent); ou
 
 /* 右下の「今日を書く」に最後のカードが隠れないように */
 .entry-list { margin-bottom: 88px; }
+
+/* 入力欄の改行とスペースの記号（後ろの写しに描く。src/whitespaceMarks.ts） */
+.ws-wrap { position: relative; background: var(--card); border-radius: 12px; }
+.ws-wrap textarea { position: relative; z-index: 1; background: transparent; display: block; }
+.ws-mirror {
+  position: absolute; left: 0; top: 0; z-index: 0; overflow: hidden; pointer-events: none;
+  white-space: pre-wrap; overflow-wrap: break-word; word-break: normal;
+  color: transparent; border-style: solid; border-color: transparent; margin: 0;
+}
+.ws-mirror span { position: relative; }
+.ws-mirror span::after { position: absolute; color: #c2c6cf; top: 0; }
+.ws-mirror .ws-sp::after { content: '·'; left: 50%; transform: translateX(-50%); font-weight: 700; }
+.ws-mirror .ws-zsp::after { content: '□'; left: 50%; transform: translateX(-50%); }
+.ws-mirror .ws-nl::after { content: '↵'; left: 0.1em; white-space: nowrap; }

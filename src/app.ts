@@ -1,4 +1,5 @@
 import { h } from './dom';
+import { withWhitespaceMarks } from './whitespaceMarks';
 import { addDays, formatJa, isYmd, monthBounds, parseYmd, today, type Ymd } from './dates';
 import {
   FOLDER_NAME, RELAY_VERSION, RelayClient, RelayError, checkRelayUrl, clearRelaySettings, loadRelaySettings, saveRelaySettings,
@@ -609,7 +610,7 @@ export class App {
           gallery,
         ),
         h('label', { class: 'field-label', for: 'diary-text' }, '文章'),
-        textarea,
+        withWhitespaceMarks(textarea),
         counter,
         h('div', { class: 'field font-row' }, h('label', { for: 'day-font' }, '文章のフォント'), fontSel),
         textPreview,

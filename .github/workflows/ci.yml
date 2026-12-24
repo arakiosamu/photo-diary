@@ -30,7 +30,7 @@ jobs:
         run: PNG=0 bash scripts/verify-samples.sh
       - name: ブラウザのテスト（偽の Google ログインと Drive）
         run: |
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps chromium webkit
           npx playwright test
       - name: ブラウザで書き出したPDFをチェック
         run: |
