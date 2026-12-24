@@ -424,7 +424,12 @@ test('入力欄で改行とスペースを薄い記号で見せる（Android Chr
   await expect(page.getByText(/保存しました/)).toBeVisible();
   expect(JSON.parse(new TextDecoder().decode(gas.file('2026-12-22.json')!.bytes)).text).toBe('一行目　です\n二行目 です');
   await expect(page.locator('.text-preview svg')).toHaveAttribute('aria-label', '一行目　です\n二行目 です');
-  await ta.fill('今日は 晴れ。　公園まで歩いた。\n帰りにパン屋で温かいスープを買った。\n\n最後の行');
+  // 保存のあとに書き換えると「保存しました」は消え、プレビューも入力に合わせて描き直す
+  const after = '今日は 晴れ。　公園まで歩いた。\n帰りにパン屋で温かいスープを買った。\n\n最後の行';
+  await ta.fill(after);
+  await expect(page.getByText(/保存しました/)).toHaveCount(0);
+  await expect(page.locator('.text-preview svg')).toHaveAttribute('aria-label', after);
+  await expect(save).toBeEnabled();
   await ta.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${SHOTS}/14-whitespace-marks-${browserName}.png` });
 });

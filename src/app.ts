@@ -546,6 +546,8 @@ export class App {
       counter.textContent = left >= 0 ? `残り ${left} 字` : `${-left} 字オーバー`;
       counter.classList.toggle('over', left < 0);
       saveBtn.disabled = left < 0 || (!dirty && !!files);
+      // 保存のあとに書き換えたら、「保存しました」を消す（まだ保存していないため）
+      if (dirty && status.textContent?.startsWith('保存しました')) status.textContent = '';
     };
     textarea.addEventListener('input', () => {
       dirty = true;
