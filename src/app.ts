@@ -9,6 +9,7 @@ import { BINDING_LABEL, planPages, PageCountError, type Binding } from './pagina
 import { COVER_ARTS, COVER_KEYS, COVER_SET, coverArt, type CoverArtSpec } from './coverDesign';
 import { DEFAULT_BRIGHTEN } from './color';
 import type { DiaryEntryJson, PrintEntry } from './types';
+import { LEGACY_MAPS, legacySegments } from './legacyKana';
 import { BODY_FONTS, DEFAULT_BODY_FONT, DEFAULT_TITLE_FONT, TITLE_FONTS, titleFontUrl, type FontSources, type TitleFontDef } from './titleFonts';
 import heroUrl from '../assets/web/sozai_A_480.jpg?url';
 import headerUrl from '../assets/web/sozai_L_480.jpg?url';
@@ -475,15 +476,34 @@ export class App {
     let bodyFontId = loadBodyFontChoice();
     const bodyFontSelect = h('select', { id: 'body-font' }, ...BODY_FONTS.map((f) => h('option', { value: f.id, selected: f.id === bodyFontId }, f.label))) as HTMLSelectElement;
     const bodyFontNote = h('p', { class: 'small muted', role: 'status' });
-    const bodySample = h('p', { class: 'font-sample' }, '朝から雪。駅までの道で、子どもたちが小さな雪だるまを作っていた。');
+    const sampleText = '朝から雪。駅までの道で、子どもたちが小さな雪だるまを作っていた。';
+    const bodySample = h('p', { class: 'font-sample' }, sampleText);
     const applyBodyFont = async () => {
       const def = BODY_FONTS.find((f) => f.id === bodyFontId)!;
       bodyFontNote.textContent = def.note;
       bodySample.style.fontFamily = '';
+      bodySample.replaceChildren(sampleText);
       if (def.file) {
         try {
           const fam = await this.registerFontFace(def, (await this.loadTitleFont(def))!);
-          bodySample.style.fontFamily = `'${fam}', system-ui, sans-serif`;
+          if (def.legacy) {
+            // 古い Mac のかなフォント: かなをそのフォントの文字コードに置き換え、字ごとにフォントを分けて見せる
+            const fams = [fam];
+            const maps = [LEGACY_MAPS[def.legacy.map]];
+            const extra = def.legacy.extra;
+            if (extra) {
+              const xdef: TitleFontDef = { id: extra.id, label: extra.label, file: extra.file, note: '' };
+              fams.push(await this.registerFontFace(xdef, (await this.loadTitleFont(xdef))!));
+              maps.push(LEGACY_MAPS[extra.map]);
+            }
+            bodySample.replaceChildren(
+              ...legacySegments(sampleText, maps).map((seg) =>
+                seg.part < 0 ? document.createTextNode(seg.text) : h('span', { style: `font-family: '${fams[seg.part]}'` }, seg.text),
+              ),
+            );
+          } else {
+            bodySample.style.fontFamily = `'${fam}', system-ui, sans-serif`;
+          }
         } catch (e) {
           bodyFontNote.textContent = e instanceof Error ? e.message : String(e);
         }
@@ -632,8 +652,10 @@ export class App {
         };
         const fontDef = TITLE_FONTS.find((f) => f.id === fontId)!;
         const bodyDef = BODY_FONTS.find((f) => f.id === bodyFontId)!;
-        const [bodyFontBytes, titleFontBytes, fontBytes, subsetWasm, frontJpeg, backJpeg] = await Promise.all([
+        const bodyExtra = bodyDef.legacy?.extra;
+        const [bodyFontBytes, bodyExtraBytes, titleFontBytes, fontBytes, subsetWasm, frontJpeg, backJpeg] = await Promise.all([
           this.loadTitleFont(bodyDef),
+          bodyExtra ? this.loadTitleFont({ id: bodyExtra.id, label: bodyExtra.label, file: bodyExtra.file, note: '' }) : Promise.resolve(null),
           covers.checked ? this.loadTitleFont(fontDef) : Promise.resolve(null),
           fetchBytes('./fonts/NotoSansJP-Regular.ttf'),
           fetchBytes(subsetWasmUrl),
@@ -653,6 +675,9 @@ export class App {
           fontBytes,
           titleFontBytes,
           bodyFontBytes,
+          bodyLegacy: bodyDef.legacy
+            ? { map: bodyDef.legacy.map, extra: bodyExtra && bodyExtraBytes ? { bytes: bodyExtraBytes, map: bodyExtra.map } : undefined }
+            : null,
           subsetWasm,
           coverArt: covers.checked ? { front: art(set.front, frontJpeg), back: art(set.back, backJpeg) } : undefined,
           transformPhoto: brighten.checked ? (b) => brightenJpeg(b, DEFAULT_BRIGHTEN) : undefined,

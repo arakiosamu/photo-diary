@@ -151,3 +151,41 @@ test('一覧・記録・書き出しの画面写真と、PDF の書き出し', a
   const doc = await PDFDocument.load(readFileSync(file));
   expect(doc.getPageCount()).toBe(22);
 });
+
+test('古い Mac のかなフォント（SAKURA）を本文に選ぶと、かなを置き換えて見せ、PDF も作れる', async ({ page }) => {
+  const fake = new FakeDrive();
+  await seed(fake);
+  await setupMocks(page, fake);
+  await page.goto('./');
+  await page.getByRole('button', { name: 'Google でログイン' }).click();
+  await expect(page.locator('.entry-list li')).toHaveCount(7);
+  await page.goto('./#/export');
+  await page.locator('#from').fill('2026-12-01');
+  await page.locator('#to').fill('2026-12-31');
+  await page.locator('#from').dispatchEvent('change');
+  await page.locator('#binding').selectOption('saddle');
+
+  const fontRequests: string[] = [];
+  page.on('request', (r) => { if (r.url().includes('/fonts/extra/')) fontRequests.push(decodeURIComponent(r.url())); });
+  await page.locator('#body-font').selectOption('sakura');
+  // 「朝から雪。」→ 朝 は補う側、「から」は SAKURAひらがなの「t」「o」の位置
+  const kana = page.locator('.font-sample span').first();
+  await expect(kana).toHaveCSS('font-family', /pd-title-sakura/);
+  await expect(kana).toHaveText('to');
+  expect(await page.evaluate(() => document.fonts.check("16px 'pd-title-sakura'"))).toBe(true);
+  expect(fontRequests.some((u) => u.endsWith('SAKURAh.TTF'))).toBe(true);
+  expect(fontRequests.some((u) => u.endsWith('SAKURA.TTF'))).toBe(true);
+  await page.locator('.font-sample').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `${SHOTS}/08-export-body-sakura.png` });
+
+  await page.getByRole('button', { name: 'PDFを作る' }).click();
+  const link = page.getByRole('link', { name: 'PDFを保存する' });
+  await expect(link).toBeVisible({ timeout: 90_000 });
+  const download = page.waitForEvent('download');
+  await link.click();
+  const file = await (await download).path();
+  const { readFileSync, copyFileSync } = await import('node:fs');
+  copyFileSync(file, 'artifacts/browser-export-sakura.pdf');
+  const doc = await PDFDocument.load(readFileSync(file));
+  expect(doc.getPageCount()).toBe(10);
+});

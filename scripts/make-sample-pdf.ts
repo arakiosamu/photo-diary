@@ -4,7 +4,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { BODY_FONTS, TITLE_FONTS } from '../src/titleFonts';
 import jpeg from 'jpeg-js';
-import { buildDiaryPdf } from '../src/pdf';
+import { buildDiaryPdf, type BuildOptions } from '../src/pdf';
 import { applyLut, brightenLut, DEFAULT_BRIGHTEN } from '../src/color';
 import { COVER_ARTS, COVER_KEYS, COVER_SETS, coverArt } from '../src/coverDesign';
 import type { CoverArt } from '../src/coverDesign';
@@ -16,6 +16,12 @@ const subsetWasm = read('../node_modules/harfbuzzjs/dist/harfbuzz-subset.wasm');
 const art = (key: string): CoverArt => coverArt(key, read(`../public/covers/${COVER_ARTS[key].file}`));
 
 const entries = sampleEntries();
+const KANA_CHECK = [
+  'あいうえお かきくけこ さしすせそ たちつてと なにぬねの はひふへほ まみむめも やゆよ らりるれろ わをん ゐゑ',
+  'がぎぐげご ざじずぜぞ だぢづでど ばびぶべぼ ぱぴぷぺぽ ゔ',
+  'ぁぃぅぇぉ ゃゅょっ ー、。「」！？・゛゜',
+  'カタカナ 漢字 ABC xyz 123 ！',
+].join('\n');
 mkdirSync('artifacts', { recursive: true });
 
 const lut = brightenLut(DEFAULT_BRIGHTEN);
@@ -64,6 +70,11 @@ const variants = [
     coverArt: undefined,
     transformPhoto: undefined,
     bodyFontBytes: f.file ? new Uint8Array(readFileSync(`public/fonts/extra/${f.file}`)) : null,
+    bodyLegacy: f.legacy
+      ? { map: f.legacy.map, extra: f.legacy.extra ? { bytes: new Uint8Array(readFileSync(`public/fonts/extra/${f.legacy.extra.file}`)), map: f.legacy.extra.map } : undefined }
+      : null,
+    // かなを全部並べた日（古い Mac のかなフォントの対応表の確かめ用）
+    extraEntries: [{ date: '2026-12-17', text: KANA_CHECK }],
   })),
   // 表紙のフォントごとの見本（案1）
   ...TITLE_FONTS.map((f) => ({
@@ -80,12 +91,13 @@ const variants = [
 ];
 for (const v of variants) {
   const { bytes, plan } = await buildDiaryPdf({
-    entries,
+    entries: [...entries, ...((v as { extraEntries?: typeof entries }).extraEntries ?? [])],
     binding: v.binding,
     covers: v.covers,
     title: (v as { title?: string }).title ?? '写真日記 2026年12月',
     titleFontBytes: (v as { titleFontBytes?: Uint8Array | null }).titleFontBytes ?? null,
     bodyFontBytes: (v as { bodyFontBytes?: Uint8Array | null }).bodyFontBytes ?? null,
+    bodyLegacy: (v as { bodyLegacy?: BuildOptions['bodyLegacy'] }).bodyLegacy ?? null,
     from: entries[0].date,
     to: entries[entries.length - 1].date,
     folio: true,

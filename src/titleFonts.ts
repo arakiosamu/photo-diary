@@ -1,3 +1,5 @@
+import type { LegacyMapId } from './legacyKana';
+
 /**
  * 表紙・裏表紙のタイトルと期間、日記の本文と日付に使うフォントの候補。
  *
@@ -16,6 +18,12 @@ export interface TitleFontDef {
   /** ない字を補うフォント（今は Noto Sans JP だけ） */
   fallback?: 'noto';
   note: string;
+  /**
+   * 古い Mac の1バイトのかなフォント（かなが英数字の位置にある）。描くときに対応表（src/legacyKana.ts）で
+   * かなをそのフォントの文字コードに置き換える。extra は2つ目のファイル（SAKURA の英字など）で、
+   * file の表にない字はこちらで描く。
+   */
+  legacy?: { map: LegacyMapId; extra?: { id: string; label: string; file: string; map: LegacyMapId } };
 }
 
 export const TITLE_FONTS: TitleFontDef[] = [
@@ -31,13 +39,21 @@ export const DEFAULT_TITLE_FONT = 'os';
  * 日記の本文と日付のフォントの候補。
  * フォントを足すには、ファイルを public/fonts/extra/ に置き、ここに1行足す（表示名・ファイル・補うフォント・説明）。
  * 足す前に `npx tsx scripts/check-font-cmap.ts <ファイル>` で、かなが Unicode の位置にあるか確かめる。
- * 例: { id: 'amayadori', label: 'AMAYADORI', file: 'AMAYADORI.otf', fallback: 'noto', note: 'かな・英数字のみ。漢字は Noto Sans JP で補う' },
+ * 例: { id: 'example', label: '例のフォント', file: 'Example.otf', fallback: 'noto', note: 'かな・英数字のみ。漢字は Noto Sans JP で補う' },
+ * かなが英数字の位置にある古い Mac のフォントは、src/legacyKana.ts に対応表を足して legacy に書く。
  */
 export const BODY_FONTS: TitleFontDef[] = [
   { id: 'default', label: 'デフォルト', file: null, note: 'PDF では Noto Sans JP' },
   { id: 'flop', label: 'フロップデザインフォント', file: 'flop-design-web.otf', note: '手書き風。漢字6720字。ない漢字は Noto Sans JP で補う' },
   { id: 'aiko', label: 'Aiko', file: 'AikoWeb.otf', note: 'かなと英数字のみ。漢字・句読点・かぎかっこは Noto Sans JP で補う' },
   { id: 'cookieB', label: 'クッキーあんどクリーム B', file: 'CookieandCream-B.otf', note: 'かな・英数字・句読点のみ。漢字とかぎかっこは Noto Sans JP で補う' },
+  { id: 'amayadori', label: 'AMAYADORI', file: 'AMAYA48.TTF', legacy: { map: 'amayadori' }, note: '古い Mac のかなフォント。ひらがな・句読点・！？のみ。カタカナ・漢字・英数字は Noto Sans JP で補う' },
+  { id: 'cinetime', label: 'CinemaTime', file: 'CINETIME.TTF', legacy: { map: 'cinetime' }, note: '古い Mac のかなフォント。ひらがな・句読点・かぎかっこのみ。カタカナ・漢字・英数字は Noto Sans JP で補う' },
+  {
+    id: 'sakura', label: 'SAKURA', file: 'SAKURAh.TTF',
+    legacy: { map: 'sakuraKana', extra: { id: 'sakuraAlp', label: 'SAKURA（英字）', file: 'SAKURA.TTF', map: 'sakuraAlp' } },
+    note: '古い Mac のかなフォント。ひらがなは SAKURAひらがな、英数字は SAKURA で描く。カタカナ・漢字は Noto Sans JP で補う',
+  },
 ];
 
 export const DEFAULT_BODY_FONT = 'default';

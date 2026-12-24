@@ -10,6 +10,7 @@ import type { PrintEntry } from './types';
 import type { CoverArt, Frame } from './coverDesign';
 import { GlyphCache, mixedFace, type OutlineFont, type TextFace } from './textface';
 import { openOutlineFont } from './hbfont';
+import { LEGACY_MAPS, remapFont, type LegacyMapId, type LegacyPart } from './legacyKana';
 
 export interface BuildOptions {
   entries: PrintEntry[];
@@ -30,6 +31,11 @@ export interface BuildOptions {
   titleFontBytes?: Uint8Array | null;
   /** 日記の本文と日付のフォント。ない字は Noto Sans JP で補う */
   bodyFontBytes?: Uint8Array | null;
+  /**
+   * 本文のフォントが古い Mac のかなフォントのとき: 対応表（かな → 文字コード）と、2つ目のフォント
+   * （SAKURA の英字など。bodyFontBytes の表にない字はこちら）。フォントとしては埋め込まず、アウトラインで描く
+   */
+  bodyLegacy?: { map: LegacyMapId; extra?: { bytes: Uint8Array; map: LegacyMapId } } | null;
   /** harfbuzzjs の harfbuzz-subset.wasm */
   subsetWasm: Uint8Array | ArrayBuffer;
   /** 写真を埋め込む前に加工する（明るさ補正など）。JPEG を返す。 */
@@ -118,7 +124,14 @@ export async function buildDiaryPdf(opts: BuildOptions): Promise<BuildResult> {
   // 種類が食い違う（pdf-lib の制約）ため。製本直送.com も埋め込めないフォントはアウトライン化を求めている。
   // 選んだフォントは HarfBuzz で開いて、字形の輪郭を取り出す
   const titleOutline = opts.covers && opts.titleFontBytes ? await openOutlineFont(opts.titleFontBytes) : null;
-  const bodyOutline = opts.bodyFontBytes ? await openOutlineFont(opts.bodyFontBytes) : null;
+  let bodyOutline = opts.bodyFontBytes ? await openOutlineFont(opts.bodyFontBytes) : null;
+  if (bodyOutline && opts.bodyLegacy) {
+    // 古い Mac のかなフォント: 対応表でかなをそのフォントの文字コードに置き換えて字形を取り出す
+    const parts: LegacyPart[] = [{ font: bodyOutline, map: LEGACY_MAPS[opts.bodyLegacy.map] }];
+    const extra = opts.bodyLegacy.extra;
+    if (extra) parts.push({ font: await openOutlineFont(extra.bytes), map: LEGACY_MAPS[extra.map] });
+    bodyOutline = remapFont(parts);
+  }
 
   const doc = await PDFDocument.create();
   doc.registerFontkit(fontkit);
