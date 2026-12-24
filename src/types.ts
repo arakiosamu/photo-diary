@@ -11,6 +11,11 @@ export interface DiaryEntryJson {
    * 情報はこの名前で入れる（前の版の JSON の photo は読まない。大きさは JPEG から読む）
    */
   photoMeta: PhotoMeta | null;
+  /**
+   * その日の文章のフォント（src/titleFonts.ts の BODY_FONTS の id）。ない日は、本を作る画面で選んだ本文フォント。
+   * 前の版の JSON にはこの項目がない
+   */
+  font?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -31,4 +36,6 @@ export interface PrintEntry {
   date: Ymd;
   text: string;
   photo?: { jpeg: Uint8Array; width: number; height: number };
+  /** その日の文章のフォント（BuildOptions.dayFonts の id）。なければ本全体の本文フォント */
+  font?: string;
 }

@@ -4,13 +4,15 @@ import { loadSubsetter } from './subset';
 import { CONTENT_W, DIARY, FONT_ASCENT, FONT_DESCENT, PAGE_H, PAGE_W, SAFE_MM, TRIM_BOX, contentLeft, fitPhoto, maxTextLines, mm, trimTopLeftToPdf } from './layout';
 import { formatJa, formatJaShort } from './dates';
 import { planPages, type Binding, type PagePlan } from './pagination';
-import { normalizeText } from './text';
+import { normalizeText, sanitizeForFont } from './text';
+export { sanitizeForFont };
 import { wrapText } from './wrap';
 import type { PrintEntry } from './types';
 import type { CoverArt, Frame } from './coverDesign';
 import { GlyphCache, mixedFace, type OutlineFont, type TextFace } from './textface';
 import { openOutlineFont } from './hbfont';
-import { LEGACY_MAPS, remapFont, type LegacyMapId, type LegacyPart } from './legacyKana';
+import type { LegacyMapId } from './legacyKana';
+import { openBodyOutline } from './bodyFont';
 
 export interface BuildOptions {
   entries: PrintEntry[];
@@ -36,6 +38,11 @@ export interface BuildOptions {
    * （SAKURA の英字など。bodyFontBytes の表にない字はこちら）。フォントとしては埋め込まず、アウトラインで描く
    */
   bodyLegacy?: { map: LegacyMapId; extra?: { bytes: Uint8Array; map: LegacyMapId } } | null;
+  /**
+   * 日ごとの文章のフォント（PrintEntry.font の id → フォント）。bytes が null なら Noto Sans JP だけ（「デフォルト」）。
+   * 表にない id の日は、本全体の本文フォント（bodyFontBytes）で描く
+   */
+  dayFonts?: Record<string, { bytes: Uint8Array | null; legacy?: { map: LegacyMapId; extra?: { bytes: Uint8Array; map: LegacyMapId } } | null }>;
   /** harfbuzzjs の harfbuzz-subset.wasm */
   subsetWasm: Uint8Array | ArrayBuffer;
   /** 写真を埋め込む前に加工する（明るさ補正など）。JPEG を返す。 */
@@ -64,19 +71,6 @@ function setBoxes(page: PDFPage) {
   page.setMediaBox(0, 0, PAGE_W, PAGE_H);
   page.setBleedBox(0, 0, PAGE_W, PAGE_H);
   page.setTrimBox(TRIM_BOX.x, TRIM_BOX.y, TRIM_BOX.width, TRIM_BOX.height);
-}
-
-/** フォントにない文字（絵文字など）は「〓」に置き換える（豆腐を出さない）。 */
-export function sanitizeForFont(text: string, hasGlyph: (cp: number) => boolean): string {
-  let out = '';
-  for (const ch of text) {
-    const cp = ch.codePointAt(0)!;
-    if (ch === '\n') { out += ch; continue; }
-    // 異体字セレクタ・ZWJ・制御文字は捨てる
-    if ((cp >= 0xfe00 && cp <= 0xfe0f) || cp === 0x200d || (cp >= 0xe0100 && cp <= 0xe01ef) || cp < 0x20) continue;
-    out += hasGlyph(cp) ? ch : '〓';
-  }
-  return out;
 }
 
 export interface TextLayout {
@@ -127,13 +121,12 @@ export async function buildDiaryPdf(opts: BuildOptions): Promise<BuildResult> {
   // 種類が食い違う（pdf-lib の制約）ため。製本直送.com も埋め込めないフォントはアウトライン化を求めている。
   // 選んだフォントは HarfBuzz で開いて、字形の輪郭を取り出す
   const titleOutline = opts.covers && opts.titleFontBytes ? await openOutlineFont(opts.titleFontBytes) : null;
-  let bodyOutline = opts.bodyFontBytes ? await openOutlineFont(opts.bodyFontBytes) : null;
-  if (bodyOutline && opts.bodyLegacy) {
-    // 古い Mac のかなフォント: 対応表でかなをそのフォントの文字コードに置き換えて字形を取り出す
-    const parts: LegacyPart[] = [{ font: bodyOutline, map: LEGACY_MAPS[opts.bodyLegacy.map] }];
-    const extra = opts.bodyLegacy.extra;
-    if (extra) parts.push({ font: await openOutlineFont(extra.bytes), map: LEGACY_MAPS[extra.map] });
-    bodyOutline = remapFont(parts);
+  const bodyOutline = await openBodyOutline(opts.bodyFontBytes ?? null, opts.bodyLegacy ?? null);
+  // 日ごとのフォント（記録の画面で選んだもの）
+  const dayOutlines = new Map<string, OutlineFont | null>();
+  for (const id of new Set(entries.map((e) => e.font).filter((f): f is string => !!f && !!opts.dayFonts?.[f]))) {
+    const d = opts.dayFonts![id];
+    dayOutlines.set(id, await openBodyOutline(d.bytes, d.legacy ?? null));
   }
 
   const doc = await PDFDocument.create();
@@ -143,6 +136,9 @@ export async function buildDiaryPdf(opts: BuildOptions): Promise<BuildResult> {
   const metric = full as unknown as OutlineFont;
   const cf = mixedFace(titleOutline, font, metric, glyphs, 'title');
   const bf = mixedFace(bodyOutline, font, metric, glyphs, 'body');
+  const dayFaces = new Map<string, TextFace>([...dayOutlines].map(([id, o]) => [id, mixedFace(o, font, metric, glyphs, `body:${id}`)]));
+  /** その日の文章のフォント（選んでいない日は本全体の本文フォント） */
+  const textFace = (e: PrintEntry) => (e.font && dayFaces.get(e.font)) || bf;
   doc.setTitle(opts.title || '写真日記');
   doc.setCreator('photo-diary');
   doc.setProducer('photo-diary (pdf-lib)');
@@ -198,17 +194,18 @@ export async function buildDiaryPdf(opts: BuildOptions): Promise<BuildResult> {
       area += width * height;
     }
 
-    const t = layoutText(texts[idx], bf);
+    const tf = textFace(entry);
+    const t = layoutText(texts[idx], tf);
     if (t.overflow) overflow.push({ date: entry.date, lines: t.lines.length, maxLines: t.maxLines });
     const top = trimTopLeftToPdf(left, DIARY.text.y);
     const shown = t.lines.slice(0, t.maxLines);
     shown.forEach((line, i) => {
       if (!line) return;
       // 1行目のベースラインは、字面の上端（ascent）が枠の上端に来る位置
-      bf.draw(page, line, { x: top.x, y: top.y - t.size * FONT_ASCENT - i * t.lineGap, size: t.size, color: INK });
+      tf.draw(page, line, { x: top.x, y: top.y - t.size * FONT_ASCENT - i * t.lineGap, size: t.size, color: INK });
     });
     if (shown.length) {
-      const wMax = Math.max(...shown.map((l) => bf.width(l, t.size)));
+      const wMax = Math.max(...shown.map((l) => tf.width(l, t.size)));
       area += wMax * (t.size * (FONT_ASCENT + FONT_DESCENT) + (shown.length - 1) * t.lineGap);
     }
 

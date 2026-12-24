@@ -155,7 +155,7 @@ test('一覧・記録・書き出しの画面写真と、PDF の書き出し', a
   page.on('request', (r) => { if (r.url().includes('/fonts/extra/')) fontRequests.push(decodeURIComponent(r.url())); });
   await page.locator('#title-font').selectOption('kohaku');
   await page.locator('#body-font').selectOption('aiko');
-  await expect(page.locator('.font-sample')).toHaveCSS('font-family', /pd-title-aiko/);
+  await expect(page.locator('.font-sample[data-font="aiko"] svg use').first()).toBeAttached();
   await expect(page.locator('.cp-frame').first()).toHaveCSS('font-family', /pd-title-kohaku/);
   expect(fontRequests.some((u) => u.endsWith('Kohakutou-U.otf'))).toBe(true);
   expect(fontRequests.some((u) => u.endsWith('AikoWeb.otf'))).toBe(true);
@@ -197,12 +197,13 @@ test('古い Mac のかなフォント（SAKURA）を本文に選ぶと、かな
 
   const fontRequests: string[] = [];
   page.on('request', (r) => { if (r.url().includes('/fonts/extra/')) fontRequests.push(decodeURIComponent(r.url())); });
+  // 見本は PDF と同じ描き方（対応表と輪郭、ない字は Noto Sans JP）の SVG。フォントを変えると字形が変わる
+  await expect(page.locator('.font-sample svg use').first()).toBeAttached({ timeout: 30_000 });
+  const defsOf = async () => (await page.locator('.font-sample svg defs').innerHTML()).replace(/id="t[a-z0-9]+/g, '');
+  const before = await defsOf();
   await page.locator('#body-font').selectOption('sakura');
-  // 「朝から雪。」→ 朝 は補う側、「から」は SAKURAひらがなの「t」「o」の位置
-  const kana = page.locator('.font-sample span').first();
-  await expect(kana).toHaveCSS('font-family', /pd-title-sakura/);
-  await expect(kana).toHaveText('to');
-  expect(await page.evaluate(() => document.fonts.check("16px 'pd-title-sakura'"))).toBe(true);
+  await expect.poll(() => fontRequests.some((u) => u.endsWith('SAKURA.TTF'))).toBe(true);
+  await expect.poll(defsOf).not.toBe(before);
   expect(fontRequests.some((u) => u.endsWith('SAKURAh.TTF'))).toBe(true);
   expect(fontRequests.some((u) => u.endsWith('SAKURA.TTF'))).toBe(true);
   await page.locator('.font-sample').scrollIntoViewIfNeeded();
@@ -218,4 +219,64 @@ test('古い Mac のかなフォント（SAKURA）を本文に選ぶと、かな
   copyFileSync(file, 'artifacts/browser-export-sakura.pdf');
   const doc = await PDFDocument.load(readFileSync(file));
   expect(doc.getPageCount()).toBe(10);
+});
+
+test('日ごとの文章のフォント: 入力欄は Noto Sans JP のまま、下のプレビュー・一覧・PDF はそのフォント', async ({ page }) => {
+  const gas = new GasSandbox();
+  await seed(gas);
+  await setupMocks(page, gas);
+  await page.goto('./#/day/2026-12-21');
+  await expect(page.locator('#day-font')).toHaveValue('');
+  await expect(page.locator('#day-font option').first()).toHaveText('本の設定に合わせる（デフォルト）');
+  await page.locator('#diary-text').fill('きょうは ゆきが ふった。雪だるま。');
+  const defsOf = async () => (await page.locator('.text-preview svg defs').innerHTML()).replace(/id="t[a-z0-9]+/g, '');
+  await expect(page.locator('.text-preview svg use').first()).toBeAttached({ timeout: 30_000 });
+  await expect.poll(async () => (await defsOf()).length).toBeGreaterThan(0);
+  const byDefault = await defsOf();
+  await page.locator('#day-font').selectOption('amayadori');
+  await expect.poll(defsOf, { timeout: 30_000 }).not.toBe(byDefault);
+  const byAmayadori = await defsOf();
+  // 入力欄のフォントは変えない（Noto Sans JP）
+  await expect(page.locator('#diary-text')).toHaveCSS('font-family', /pd-noto/);
+  await page.screenshot({ path: `${SHOTS}/10-day-font.png`, fullPage: true });
+  await page.getByRole('button', { name: '保存する' }).click();
+  await expect(page.getByText(/保存しました/)).toBeVisible();
+  expect(readJson(gas, '2026-12-21.json').font).toBe('amayadori');
+  // 一覧でも、その日のフォントで文章の先頭を描く。選んでいない日は本の本文フォント
+  await page.goto('./#/');
+  const row = page.locator('.entry-list li').filter({ hasText: '2026年12月21日' });
+  await expect(row.locator('.entry-text svg use').first()).toBeAttached({ timeout: 30_000 });
+  await expect(row.locator('.entry-text')).toHaveText('きょうは ゆきが ふった。雪だるま。');
+  await expect(page.locator('.entry-list li').filter({ hasText: '2026年12月10日' }).locator('.entry-text svg')).toBeAttached();
+  await page.screenshot({ path: `${SHOTS}/11-list-font.png`, fullPage: true });
+  // 開き直すと、選んだフォントとプレビューが戻る
+  await page.goto('./#/day/2026-12-21');
+  await page.reload();
+  await expect(page.locator('#day-font')).toHaveValue('amayadori');
+  await expect.poll(defsOf, { timeout: 30_000 }).toBe(byAmayadori);
+  // フォントだけ変えても保存できる
+  await page.locator('#day-font').selectOption('aiko');
+  await expect(page.getByRole('button', { name: '保存する' })).toBeEnabled();
+  await page.locator('#day-font').selectOption('amayadori');
+  await expect(page.getByRole('button', { name: '保存する' })).toBeDisabled();
+
+  // PDF: 12月21日のページはその日のフォントで描く（ほかの日は本の本文フォント）
+  await page.goto('./#/export');
+  await page.locator('#from').fill('2026-12-01');
+  await page.locator('#to').fill('2026-12-31');
+  await page.locator('#from').dispatchEvent('change');
+  await page.locator('#binding').selectOption('saddle');
+  await page.getByRole('button', { name: 'PDFを作る' }).click();
+  const link = page.getByRole('link', { name: 'PDFを保存する' });
+  await expect(link).toBeVisible({ timeout: 90_000 });
+  const download = page.waitForEvent('download');
+  await link.click();
+  const { readFileSync, copyFileSync } = await import('node:fs');
+  const file = await (await download).path();
+  copyFileSync(file, 'artifacts/browser-export-dayfont.pdf');
+  const doc = await PDFDocument.load(readFileSync(file));
+  const { PDFDict, PDFName } = await import('pdf-lib');
+  const xo = (i: number) => doc.getPage(i).node.Resources()?.lookupMaybe(PDFName.of('XObject'), PDFDict)?.keys().length ?? 0;
+  // 表紙の次から日記。8日分（12/10〜16 と 12/21）の最後が 12/21
+  expect(xo(1 + 7)).toBeGreaterThan(xo(1));
 });

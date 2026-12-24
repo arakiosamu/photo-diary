@@ -149,3 +149,15 @@ textarea:focus, input:focus, select:focus { outline: 2px solid var(--accent); ou
 .thumb[aria-checked='true']::after { content: '✓'; position: absolute; top: 2px; right: 4px; color: #fff; background: var(--navy); border-radius: 50%; width: 18px; height: 18px; font-size: 0.75rem; display: grid; place-items: center; }
 
 .font-sample { padding: 10px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; line-height: 1.8; margin: 4px 0 14px; }
+
+/* 日ごとの文章のフォント */
+.font-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin: 6px 0 2px; }
+.font-row label { font-size: 0.9rem; }
+.font-row select { min-width: 0; width: 100%; }
+/* 文章を PDF と同じ字形で描いた SVG */
+.text-preview { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 4px 0 14px; color: #222; }
+.text-preview svg { display: block; width: 100%; height: auto; }
+.text-preview svg .over { fill: #c0392b; opacity: 0.75; }
+.text-preview svg .box-line { stroke: #c0392b; stroke-dasharray: 4 3; stroke-width: 0.8; }
+.entry-text { overflow: hidden; }
+.entry-text .excerpt-svg { height: 1.45em; max-width: none; vertical-align: middle; }

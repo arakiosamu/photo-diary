@@ -111,6 +111,20 @@ const variants = [
     title: 'まいにちの写真日記 2026',
     titleFontBytes: f.file ? new Uint8Array(readFileSync(`public/fonts/extra/${f.file}`)) : null,
   })),
+  {
+    // 日ごとの文章のフォント: 7日それぞれ別のフォント（本の本文フォントはデフォルト＝Noto Sans JP）
+    file: 'artifacts/sample-dayfont.pdf',
+    label: '日ごとのフォント',
+    binding: 'saddle' as const,
+    covers: false,
+    coverArt: undefined,
+    transformPhoto: undefined,
+    entries: entries.map((e, i) => ({ ...e, text: 'きょうは あさから ゆきが ふった。駅まで歩いて、雪だるまを見た。', font: BODY_FONTS[i % BODY_FONTS.length].id })),
+    dayFonts: Object.fromEntries(BODY_FONTS.map((d) => [d.id, {
+      bytes: d.file ? new Uint8Array(readFileSync(`public/fonts/extra/${d.file}`)) : null,
+      legacy: d.legacy ? { map: d.legacy.map, extra: d.legacy.extra ? { bytes: new Uint8Array(readFileSync(`public/fonts/extra/${d.legacy.extra.file}`)), map: d.legacy.extra.map } : undefined } : null,
+    }])),
+  },
   { file: 'artifacts/sample-saddle.pdf', label: '中綴じ・表紙なし', binding: 'saddle' as const, covers: false, coverArt: undefined, transformPhoto: undefined },
 ];
 for (const v of variants) {
@@ -122,6 +136,7 @@ for (const v of variants) {
     titleFontBytes: (v as { titleFontBytes?: Uint8Array | null }).titleFontBytes ?? null,
     bodyFontBytes: (v as { bodyFontBytes?: Uint8Array | null }).bodyFontBytes ?? null,
     bodyLegacy: (v as { bodyLegacy?: BuildOptions['bodyLegacy'] }).bodyLegacy ?? null,
+    dayFonts: (v as { dayFonts?: BuildOptions['dayFonts'] }).dayFonts,
     from: ((v as { entries?: typeof entries }).entries ?? entries)[0].date,
     to: ((v as { entries?: typeof entries }).entries ?? entries).at(-1)!.date,
     folio: true,

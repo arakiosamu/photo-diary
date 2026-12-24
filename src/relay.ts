@@ -116,6 +116,8 @@ export class RelayClient {
     previous?: DiaryEntryJson | null;
     newPhoto?: { blob: Blob; width: number; height: number; originalName?: string; originalOrientation?: number } | null;
     removePhoto?: boolean;
+    /** その日の文章のフォント（null・undefined なら項目を入れない＝本の設定に合わせる）。中継は entry をそのまま保存する */
+    font?: string | null;
   }): Promise<{ info: DayInfo; entry: DiaryEntryJson }> {
     const { date } = args;
     let photoMeta: PhotoMeta | null = args.previous?.photoMeta ?? null;
@@ -139,6 +141,7 @@ export class RelayClient {
       date,
       text: args.text,
       photoMeta,
+      ...(args.font ? { font: args.font } : {}),
       createdAt: args.previous?.createdAt ?? new Date().toISOString(),
     };
     payload.entry = entry;
@@ -169,6 +172,7 @@ function toEntry(date: Ymd, raw: Record<string, unknown>): DiaryEntryJson {
     date,
     text: typeof raw.text === 'string' ? raw.text : '',
     photoMeta: meta,
+    ...(typeof raw.font === 'string' && raw.font ? { font: raw.font } : {}),
     createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : '',
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
   };
