@@ -1,7 +1,7 @@
 import { PDFDict, PDFDocument, PDFFont, PDFName, PDFPage, degrees, rgb, type RGB } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import { loadSubsetter } from './subset';
-import { DIARY, PAGE_H, PAGE_W, SAFE_MM, TRIM_BOX, fitPhoto, mm, trimTopLeftToPdf } from './layout';
+import { CONTENT_W, DIARY, FONT_ASCENT, FONT_DESCENT, PAGE_H, PAGE_W, SAFE_MM, TRIM_BOX, contentLeft, fitPhoto, maxTextLines, mm, trimTopLeftToPdf } from './layout';
 import { formatJa, formatJaShort } from './dates';
 import { planPages, type Binding, type PagePlan } from './pagination';
 import { normalizeText } from './text';
@@ -46,6 +46,15 @@ export interface BuildOptions {
 export interface BuildResult {
   bytes: Uint8Array;
   plan: PagePlan;
+  report: BookReport;
+}
+
+/** 書き出したPDFについての見積もりと注意（書き出し前のチェックと同じ計算） */
+export interface BookReport {
+  /** 文章が枠に入りきらなかった日（入る行までだけ描いた） */
+  overflow: { date: string; lines: number; maxLines: number }[];
+  /** 印刷面積率の全ページ平均（0〜1）。docs/print-spec.md の「印刷面積率の見積もり」の測り方 */
+  areaRatio: number;
 }
 
 const INK = rgb(0.13, 0.13, 0.13);
@@ -74,26 +83,20 @@ export interface TextLayout {
   size: number;
   lineGap: number;
   lines: string[];
+  /** 枠に入る行数 */
+  maxLines: number;
+  /** 枠からあふれる（lines.length > maxLines） */
+  overflow: boolean;
 }
 
-/** 文章を本文枠に収める。入らなければ文字を小さくし、最後は改行を詰める。 */
+/** 文章を本文枠の幅で折り返す。文字は縮めない（10pt・行送り17pt）。あふれるかどうかも返す。 */
 export function layoutText(text: string, face: Pick<TextFace, 'width'>): TextLayout {
-  const boxW = mm(DIARY.text.w);
-  const boxH = mm(DIARY.text.h);
-  const attempt = (t: string): TextLayout | null => {
-    for (let size = DIARY.textSize; size >= DIARY.minTextSize; size -= 0.5) {
-      const lineGap = size * DIARY.lineHeight;
-      const lines = wrapText(t, boxW, (s) => face.width(s, size));
-      if (lines.length * lineGap <= boxH + 0.01) return { size, lineGap, lines };
-    }
-    return null;
-  };
-  const r = attempt(text) ?? attempt(text.replace(/\n+/g, '　'));
-  if (r) return r;
-  const size = DIARY.minTextSize;
-  const lineGap = size * DIARY.lineHeight;
-  const lines = wrapText(text.replace(/\n+/g, '　'), boxW, (s) => face.width(s, size));
-  return { size, lineGap, lines: lines.slice(0, Math.floor(boxH / lineGap)) };
+  const size = DIARY.textSize;
+  const lines = wrapText(text, mm(CONTENT_W), (s) => face.width(s, size), { hang: false });
+  // 末尾の空行は数えない
+  while (lines.length && lines[lines.length - 1] === '') lines.pop();
+  const maxLines = maxTextLines();
+  return { size, lineGap: DIARY.lineGap, lines, maxLines, overflow: lines.length > maxLines };
 }
 
 function drawCentered(page: PDFPage, text: string, cf: TextFace, size: number, yFromTopMm: number, color = INK) {
@@ -145,11 +148,12 @@ export async function buildDiaryPdf(opts: BuildOptions): Promise<BuildResult> {
   doc.setProducer('photo-diary (pdf-lib)');
   doc.setLanguage('ja-JP');
 
-  let pageNo = 0;
+  const trimArea = TRIM_BOX.width * TRIM_BOX.height;
+  const areas: number[] = [];
+  const overflow: BookReport['overflow'] = [];
   const newPage = () => {
     const p = doc.addPage([PAGE_W, PAGE_H]);
     setBoxes(p);
-    pageNo++;
     return p;
   };
 
@@ -160,46 +164,62 @@ export async function buildDiaryPdf(opts: BuildOptions): Promise<BuildResult> {
     if (front) {
       const rect = await drawFullBleed(doc, cover, front);
       drawFrontText(cover, cf, title, period, rect, front);
+      areas.push(1);
     } else {
       let size = 26;
       while (size > 12 && cf.width(title, size) > mm(118)) size -= 1;
       drawCentered(cover, title, cf, size, 88);
       drawCentered(cover, period, cf, 11, 102, SUB);
+      areas.push((cf.width(title, size) * size * 1.45 + cf.width(period, 11) * 11 * 1.45) / trimArea);
     }
   }
 
-  // 日記ページ
+  // 日記ページ（本文の1ページ目は奇数ページ。左綴じなので奇数はノドが左、偶数はノドが右）
   let done = 0;
   for (const [idx, entry] of entries.entries()) {
     const page = newPage();
-    const date = trimTopLeftToPdf(DIARY.marginX, DIARY.dateTop + 4);
-    bf.draw(page, formatJa(entry.date), { x: date.x, y: date.y, size: DIARY.dateSize, color: INK });
+    const bodyPage = idx + 1;
+    const left = contentLeft(bodyPage);
+    let area = 0;
+
+    const dateText = formatJa(entry.date);
+    const date = trimTopLeftToPdf(left, DIARY.dateBaseline);
+    bf.draw(page, dateText, { x: date.x, y: date.y, size: DIARY.dateSize, color: INK });
+    area += bf.width(dateText, DIARY.dateSize) * DIARY.dateSize * (FONT_ASCENT + FONT_DESCENT);
 
     if (entry.photo) {
       const bytes = opts.transformPhoto ? await opts.transformPhoto(entry.photo.jpeg) : entry.photo.jpeg;
       const img = await doc.embedJpg(bytes);
       const { width, height } = fitPhoto(img.width, img.height);
-      const box = trimTopLeftToPdf(DIARY.photo.x, DIARY.photo.y);
+      const box = trimTopLeftToPdf(left, DIARY.photo.y);
       const x = box.x + (mm(DIARY.photo.w) - width) / 2;
       const y = box.y - mm(DIARY.photo.h) + (mm(DIARY.photo.h) - height) / 2;
       page.drawImage(img, { x, y, width, height });
+      area += width * height;
     }
 
     const t = layoutText(texts[idx], bf);
-    const top = trimTopLeftToPdf(DIARY.text.x, DIARY.text.y);
-    t.lines.forEach((line, i) => {
+    if (t.overflow) overflow.push({ date: entry.date, lines: t.lines.length, maxLines: t.maxLines });
+    const top = trimTopLeftToPdf(left, DIARY.text.y);
+    const shown = t.lines.slice(0, t.maxLines);
+    shown.forEach((line, i) => {
       if (!line) return;
-      // 1行目のベースラインは枠の上端から size 分下
-      bf.draw(page, line, { x: top.x, y: top.y - t.size - i * t.lineGap, size: t.size, color: INK });
+      // 1行目のベースラインは、字面の上端（ascent）が枠の上端に来る位置
+      bf.draw(page, line, { x: top.x, y: top.y - t.size * FONT_ASCENT - i * t.lineGap, size: t.size, color: INK });
     });
+    if (shown.length) {
+      const wMax = Math.max(...shown.map((l) => bf.width(l, t.size)));
+      area += wMax * (t.size * (FONT_ASCENT + FONT_DESCENT) + (shown.length - 1) * t.lineGap);
+    }
 
-    if (opts.folio) drawFolio(page, font, pageNo);
+    if (opts.folio) area += drawFolio(page, font, bodyPage, left);
+    areas.push(area / trimArea);
     done++;
     opts.onProgress?.(done, entries.length);
   }
 
   // 白紙（本文のページ数をそろえる）
-  for (let i = 0; i < plan.blankPages; i++) newPage();
+  for (let i = 0; i < plan.blankPages; i++) { newPage(); areas.push(0); }
 
   // 裏表紙
   if (opts.covers) {
@@ -207,6 +227,9 @@ export async function buildDiaryPdf(opts: BuildOptions): Promise<BuildResult> {
     if (opts.coverArt?.back) {
       const rect = await drawFullBleed(doc, back, opts.coverArt.back);
       drawBackText(back, cf, opts.from, opts.to, rect, opts.coverArt.back);
+      areas.push(1);
+    } else {
+      areas.push(0);
     }
   }
 
@@ -214,14 +237,17 @@ export async function buildDiaryPdf(opts: BuildOptions): Promise<BuildResult> {
   await doc.flush();
   markSubsetFont(doc, font, 0);
   const bytes = await doc.save({ useObjectStreams: false });
-  return { bytes, plan };
+  const areaRatio = areas.reduce((a, b) => a + b, 0) / Math.max(1, areas.length);
+  return { bytes, plan, report: { overflow, areaRatio } };
 }
 
-function drawFolio(page: PDFPage, font: PDFFont, n: number) {
+/** ページ番号（本文の何ページ目か）を地の余白の、内容の幅の中央に置く。描いた面積（pt²）を返す。 */
+function drawFolio(page: PDFPage, font: PDFFont, n: number, left: number): number {
   const s = String(n);
   const w = font.widthOfTextAtSize(s, DIARY.folioSize);
-  const p = trimTopLeftToPdf(0, DIARY.folioBaseline);
-  page.drawText(s, { x: TRIM_BOX.x + (TRIM_BOX.width - w) / 2, y: p.y, size: DIARY.folioSize, font, color: SUB });
+  const p = trimTopLeftToPdf(left + CONTENT_W / 2, DIARY.folioBaseline);
+  page.drawText(s, { x: p.x - w / 2, y: p.y, size: DIARY.folioSize, font, color: SUB });
+  return w * DIARY.folioSize * (FONT_ASCENT + FONT_DESCENT);
 }
 
 /** サブセットしたフォントの名前に「ABCDEF+」形式のタグを付ける（PDF の決まり）。 */

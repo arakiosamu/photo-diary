@@ -32,6 +32,30 @@ const brighten = async (bytes: Uint8Array) => {
 };
 
 const variants = [
+  {
+    // 見本の30日分（無線綴じ・表紙自動コース・表紙E／裏表紙D・明るさ補正あり）
+    file: 'artifacts/sample-30days.pdf',
+    label: '見本30日分',
+    binding: 'perfect' as const,
+    covers: true,
+    coverArt: { front: art('E'), back: art('D') },
+    transformPhoto: brighten,
+    entries: sampleEntries(30),
+    title: '写真日記 2026年12月〜2027年1月',
+  },
+  {
+    // あふれの確かめ用: 改行の多い日（枠は8行まで）。書き出し前のチェックで知らせ、入る行までだけ描く
+    file: 'artifacts/sample-overflow.pdf',
+    label: 'あふれる日（確かめ用）',
+    binding: 'saddle' as const,
+    covers: false,
+    coverArt: undefined,
+    transformPhoto: undefined,
+    entries: [
+      { date: '2026-12-10', text: Array.from({ length: 8 }, (_, i) => `${i + 1}行目。`).join('\n') },
+      { date: '2026-12-11', text: Array.from({ length: 12 }, (_, i) => `${i + 1}行目。`).join('\n') },
+    ],
+  },
   ...COVER_SETS.map((set) => ({
     file: `artifacts/sample-set${set.id}.pdf`,
     label: set.label,
@@ -90,16 +114,16 @@ const variants = [
   { file: 'artifacts/sample-saddle.pdf', label: '中綴じ・表紙なし', binding: 'saddle' as const, covers: false, coverArt: undefined, transformPhoto: undefined },
 ];
 for (const v of variants) {
-  const { bytes, plan } = await buildDiaryPdf({
-    entries: [...entries, ...((v as { extraEntries?: typeof entries }).extraEntries ?? [])],
+  const { bytes, plan, report } = await buildDiaryPdf({
+    entries: [...((v as { entries?: typeof entries }).entries ?? entries), ...((v as { extraEntries?: typeof entries }).extraEntries ?? [])],
     binding: v.binding,
     covers: v.covers,
     title: (v as { title?: string }).title ?? '写真日記 2026年12月',
     titleFontBytes: (v as { titleFontBytes?: Uint8Array | null }).titleFontBytes ?? null,
     bodyFontBytes: (v as { bodyFontBytes?: Uint8Array | null }).bodyFontBytes ?? null,
     bodyLegacy: (v as { bodyLegacy?: BuildOptions['bodyLegacy'] }).bodyLegacy ?? null,
-    from: entries[0].date,
-    to: entries[entries.length - 1].date,
+    from: ((v as { entries?: typeof entries }).entries ?? entries)[0].date,
+    to: ((v as { entries?: typeof entries }).entries ?? entries).at(-1)!.date,
     folio: true,
     fontBytes: font,
     subsetWasm,
@@ -107,5 +131,5 @@ for (const v of variants) {
     coverArt: v.coverArt,
   });
   writeFileSync(v.file, bytes);
-  console.log(`${v.file}（${v.label}）: ${plan.totalPages}ページ（日記${plan.diaryPages}、白紙${plan.blankPages}、本文${plan.bodyPages}）${(bytes.length / 1e6).toFixed(1)}MB`);
+  console.log(`${v.file}（${v.label}）: ${plan.totalPages}ページ（日記${plan.diaryPages}、白紙${plan.blankPages}、本文${plan.bodyPages}）${(bytes.length / 1e6).toFixed(1)}MB、印刷面積率 平均${(report.areaRatio * 100).toFixed(1)}%${report.overflow.length ? `、あふれ: ${report.overflow.map((o) => `${o.date}（${o.lines}/${o.maxLines}行）`).join(' ')}` : ''}`);
 }
