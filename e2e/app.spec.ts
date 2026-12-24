@@ -184,11 +184,10 @@ test('一覧・記録・書き出しの画面写真と、PDF の書き出し', a
 });
 
 test('古い Mac のかなフォント（SAKURA）を本文に選ぶと、かなを置き換えて見せ、PDF も作れる', async ({ page }) => {
-  const fake = new FakeDrive();
-  await seed(fake);
-  await setupMocks(page, fake);
+  const gas = new GasSandbox();
+  await seed(gas);
+  await setupMocks(page, gas);
   await page.goto('./');
-  await page.getByRole('button', { name: 'Google でログイン' }).click();
   await expect(page.locator('.entry-list li')).toHaveCount(7);
   await page.goto('./#/export');
   await page.locator('#from').fill('2026-12-01');
