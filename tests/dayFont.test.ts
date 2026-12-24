@@ -2,10 +2,10 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { PDFDict, PDFDocument, PDFName } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
-import { buildDiaryPdf } from '../src/pdf';
+import { buildDiaryPdf, layoutText } from '../src/pdf';
 import { pdfFontFace } from '../src/textface';
 import { openBodyOutline } from '../src/bodyFont';
-import { glyphPath, linesSvg, outlineFace } from '../src/svgText';
+import { glyphPath, linesSvg, outlineFace, wrapLikePdf } from '../src/svgText';
 import { sampleEntries } from '../scripts/sample-data';
 import type { OutlineFont } from '../src/textface';
 
@@ -44,6 +44,9 @@ describe('画面の文章の描き方（SVG、PDF と同じ字形）', () => {
     const pdfFace = pdfFontFace(await doc.embedFont(font, { subset: false }));
     const line = '今日は朝から晴れて、近所の公園まで散歩に出かけた。Walking in the park.';
     expect(face.width(line, 10)).toBeCloseTo(pdfFace.width(line, 10), 3);
+    // あふれの確かめに使う行数は、PDF の layoutText と同じ折り返しで数える
+    const text = '今日は朝から晴れて、近所の公園まで散歩に出かけた。Walking in the park with friends.\n改行\n\n'.repeat(3);
+    expect(wrapLikePdf(text, face).lines).toEqual(layoutText(text, pdfFace).lines);
   }, 60_000);
 
   it('古い Mac のかなフォント: かなは対応表どおりの字形、漢字は Noto Sans JP の字形で描く', async () => {

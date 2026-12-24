@@ -53,3 +53,44 @@ export function satisfiesRule(plan: PagePlan): boolean {
   if (plan.binding === 'saddle') return b >= 4 && b <= 48 && b % 4 === 0;
   return plan.covers && b >= 20 && b <= 500 && b % 2 === 0;
 }
+
+/** 分冊の1冊分 */
+export interface Volume {
+  from: string;
+  to: string;
+  days: number;
+}
+
+/**
+ * 日記の日付（並んでいなくてよい）を、1冊の本文の上限に収まるよう、なるべく同じ日数で分ける。
+ * 月の途中で切らずに済むなら月の境で切る。1冊に収まるなら1冊を返す。
+ */
+export function splitVolumes(dates: string[], binding: Binding, covers: boolean): Volume[] {
+  const sorted = [...dates].sort();
+  const max = binding === 'saddle' ? 48 : 500;
+  void covers; // 表紙はページ数の条件に含まれない（無線綴じ）・中綴じは本文と同じ数え方
+  const n = Math.ceil(sorted.length / max);
+  if (n <= 1) return sorted.length ? [{ from: sorted[0], to: sorted[sorted.length - 1], days: sorted.length }] : [];
+  const out: Volume[] = [];
+  let start = 0;
+  for (let v = 0; v < n; v++) {
+    const left = n - v;
+    const target = Math.ceil((sorted.length - start) / left);
+    let end = Math.min(sorted.length, start + target);
+    if (v < n - 1) {
+      // 月の境に寄せる（上限を超えない範囲で、近い方の境）
+      const month = (i: number) => sorted[i].slice(0, 7);
+      let back = end;
+      while (back > start + 1 && month(back - 1) === month(back)) back--;
+      let fwd = end;
+      while (fwd < sorted.length && fwd - start < max && month(fwd - 1) === month(fwd)) fwd++;
+      const fwdOk = fwd - start <= max && fwd < sorted.length && month(fwd - 1) !== month(fwd);
+      const remainOk = (e: number) => Math.ceil((sorted.length - e) / (left - 1)) <= max;
+      if (fwdOk && fwd - end <= end - back && remainOk(fwd)) end = fwd;
+      else if (back > start + 1 && remainOk(back)) end = back;
+    }
+    out.push({ from: sorted[start], to: sorted[end - 1], days: end - start });
+    start = end;
+  }
+  return out;
+}

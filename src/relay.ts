@@ -14,6 +14,8 @@ import { readJpegSize } from './exif';
 export const FOLDER_NAME = '写真日記';
 /** このページが前提にする中継の版（list が excerpt を返し、ゴミ箱のファイルを除く版） */
 export const RELAY_VERSION = 2;
+/** カレンダーのサムネイル（thumbs）が使える中継の版。古い版でも動くが、サムネイルは出ない */
+export const THUMBS_VERSION = 3;
 
 export interface RelaySettings {
   url: string;
@@ -27,6 +29,8 @@ export interface DayInfo {
   updatedAt: string;
   /** 文章の先頭（中継が JSON ファイルの説明欄に入れた40字） */
   excerpt: string;
+  /** その日に選んだ文章のフォント（中継 version 3 から。選んでいない日・古い中継ではない） */
+  font?: string;
 }
 
 export interface DayPhoto {
@@ -87,9 +91,11 @@ export class RelayClient {
   }
 
   async listDays(): Promise<Map<Ymd, DayInfo>> {
-    const r = await this.call<{ entries: { date: Ymd; hasPhoto: boolean; updatedAt: string; excerpt?: string }[] }>('list');
+    const r = await this.call<{ entries: { date: Ymd; hasPhoto: boolean; updatedAt: string; excerpt?: string; font?: string }[] }>('list');
     const days = new Map<Ymd, DayInfo>();
-    for (const e of r.entries ?? []) days.set(e.date, { date: e.date, hasPhoto: !!e.hasPhoto, updatedAt: e.updatedAt, excerpt: e.excerpt ?? '' });
+    for (const e of r.entries ?? []) {
+      days.set(e.date, { date: e.date, hasPhoto: !!e.hasPhoto, updatedAt: e.updatedAt, excerpt: e.excerpt ?? '', ...(e.font ? { font: e.font } : {}) });
+    }
     return days;
   }
 
@@ -114,9 +120,9 @@ export class RelayClient {
     date: Ymd;
     text: string;
     previous?: DiaryEntryJson | null;
-    newPhoto?: { blob: Blob; width: number; height: number; originalName?: string; originalOrientation?: number } | null;
+    newPhoto?: { blob: Blob; width: number; height: number; originalName?: string; originalOrientation?: number; thumb?: Blob | null } | null;
     removePhoto?: boolean;
-    /** その日の文章のフォント（null・undefined なら項目を入れない＝本の設定に合わせる）。中継は entry をそのまま保存する */
+    /** その日の文章のフォント（null・undefined なら項目を入れない＝本の設定に合わせる） */
     font?: string | null;
   }): Promise<{ info: DayInfo; entry: DiaryEntryJson }> {
     const { date } = args;
@@ -124,6 +130,7 @@ export class RelayClient {
     const payload: Record<string, unknown> = { date };
     if (args.newPhoto) {
       payload.photo = await blobToBase64(args.newPhoto.blob);
+      if (args.newPhoto.thumb) payload.thumb = await blobToBase64(args.newPhoto.thumb);
       photoMeta = {
         name: `${date}.jpg`,
         width: args.newPhoto.width,
@@ -142,15 +149,25 @@ export class RelayClient {
       text: args.text,
       photoMeta,
       ...(args.font ? { font: args.font } : {}),
-      createdAt: args.previous?.createdAt ?? new Date().toISOString(),
+      createdAt: args.previous?.createdAt || new Date().toISOString(),
     };
     payload.entry = entry;
     const r = await this.call<{ entry: Record<string, unknown> }>('save', payload);
     const saved = toEntry(date, r.entry);
     return {
       entry: saved,
-      info: { date, hasPhoto: !!photoMeta, updatedAt: saved.updatedAt, excerpt: args.text.slice(0, 40) },
+      info: { date, hasPhoto: !!photoMeta, updatedAt: saved.updatedAt, excerpt: args.text.slice(0, 40), ...(args.font ? { font: args.font } : {}) },
     };
+  }
+
+  /** カレンダー用の小さな写真（中継 version 3 から）。写真のない日や作れなかった日は null。 */
+  async thumbs(dates: Ymd[]): Promise<Map<Ymd, Uint8Array | null>> {
+    const out = new Map<Ymd, Uint8Array | null>();
+    for (let i = 0; i < dates.length; i += 31) {
+      const r = await this.call<{ thumbs: Record<string, string | null> }>('thumbs', { dates: dates.slice(i, i + 31) });
+      for (const [d, b64] of Object.entries(r.thumbs ?? {})) out.set(d, b64 ? base64ToBytes(b64) : null);
+    }
+    return out;
   }
 
   /** その日の日記をゴミ箱に移す（中継が JSON と写真をゴミ箱へ）。 */

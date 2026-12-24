@@ -43,11 +43,9 @@ test('初回に中継の URL と合言葉を入れ、写真と文章を保存し
 
   await page.getByLabel('合言葉').fill(gas.token);
   await page.getByRole('button', { name: '確かめて保存' }).click();
-  await expect(page.getByRole('heading', { name: '2026年12月' })).toBeVisible();
-  expect(JSON.parse((await page.evaluate(() => localStorage.getItem('photo-diary.relay')))!)).toEqual({ url: RELAY_URL, token: gas.token });
-
-  await page.getByRole('link', { name: '今日を書く' }).click();
+  // 開くと今日の記録の画面
   await expect(page.getByRole('heading', { name: '2026年12月23日（水）' })).toBeVisible();
+  expect(JSON.parse((await page.evaluate(() => localStorage.getItem('photo-diary.relay')))!)).toEqual({ url: RELAY_URL, token: gas.token });
 
   // 横長 3000x2000 の画素に「時計回りに90度回す」向き（6）が付いた写真 → 縦長 1600x2400 になるはず
   await page.locator('#pick-gallery').setInputFiles({ name: 'IMG_0001.jpg', mimeType: 'image/jpeg', buffer: jpegWithExif(3000, 2000, 6) });
@@ -56,8 +54,15 @@ test('初回に中継の URL と合言葉を入れ、写真と文章を保存し
   await expect(counter).toHaveText('残り 200 字');
   await page.locator('#diary-text').fill('冬至の次の日。🍊 ゆず湯の残りでみかんを温めた。');
   await expect(counter).toHaveText(`残り 176 字`);
+  // 絵文字は印刷できないと、入力中と保存の時に知らせる
+  await expect(page.locator('#text-warn')).toContainText('印刷できない字があります: 🍊');
+  const dialogs: string[] = [];
+  page.on('dialog', (d) => { dialogs.push(d.message()); void d.accept(); });
   await page.getByRole('button', { name: '保存する' }).click();
   await expect(page.getByText(/保存しました/)).toBeVisible();
+  await expect(page.locator('.badge')).toHaveText('保存済み');
+  expect(dialogs.at(-1)).toContain('次の字は印刷できません');
+  expect(dialogs.at(-1)).not.toContain('上書き');
 
   expect(gas.folders).toEqual(['写真日記']);
   const entry = readJson(gas, '2026-12-23.json');
@@ -70,17 +75,22 @@ test('初回に中継の URL と合言葉を入れ、写真と文章を保存し
   expect(px(50, 50)[0]).toBeLessThan(100);
 
   // 開き直して編集（再読み込みしても設定は保たれる。一覧に文章の先頭が出る）
-  await page.goto('./#/');
+  await page.goto('./#/calendar');
   await page.reload();
   await expect(page.getByRole('heading', { name: '2026年12月' })).toBeVisible();
+  // カレンダーに写真の小さな画像が出る
+  await expect(page.locator('.cal-day.has-thumb img')).toHaveCount(1);
   await expect(page.locator('.entry-text').first()).toHaveText('冬至の次の日。🍊 ゆず湯の残りでみかんを温めた。');
   await page.getByRole('link', { name: /2026年12月23日（水）（記録あり）/ }).click();
   await expect(page.locator('#diary-text')).toHaveValue('冬至の次の日。🍊 ゆず湯の残りでみかんを温めた。');
   await expect(page.locator('.photo-box img')).toBeVisible();
   const photoBefore = gas.file('2026-12-23.jpg');
   await page.locator('#diary-text').fill('書き直した。');
+  await expect(page.locator('.badge')).toHaveText('未保存');
   await page.getByRole('button', { name: '保存する' }).click();
   await expect(page.getByText(/保存しました/)).toBeVisible();
+  // 記録のある日を保存し直す時は、上書きしてよいか聞く
+  expect(dialogs.at(-1)).toContain('もう記録があります。上書きします');
   // 文章だけ直した時は写真を送らない（ドライブの写真はそのまま）
   expect(gas.file('2026-12-23.jpg')).toBe(photoBefore);
   expect(gas.files.filter((f) => f.name === '2026-12-23.json')).toHaveLength(1);
@@ -121,7 +131,7 @@ test('一覧・記録・書き出しの画面写真と、PDF の書き出し', a
   const gas = new GasSandbox();
   await seed(gas);
   const stats = await setupMocks(page, gas);
-  await page.goto('./');
+  await page.goto('./#/calendar');
   await expect(page.locator('.entry-list li')).toHaveCount(7);
   await page.screenshot({ path: `${SHOTS}/02-calendar.png`, fullPage: true });
 
@@ -166,7 +176,13 @@ test('一覧・記録・書き出しの画面写真と、PDF の書き出し', a
   const callsBefore = gas.calls.length;
   stats.maxInFlight = 0;
   await page.getByRole('button', { name: 'PDFを作る' }).click();
+  // 書き出し前のチェック一覧と本文のプレビュー
+  await expect(page.locator('.check-list > li')).toHaveCount(5, { timeout: 90_000 });
+  await expect(page.locator('.pv-page').first()).toBeVisible();
   const link = page.getByRole('link', { name: 'PDFを保存する' });
+  const anyway = page.getByRole('button', { name: 'このまま作る' });
+  await expect(link.or(anyway)).toBeVisible({ timeout: 90_000 });
+  if (await anyway.isVisible()) await anyway.click();
   await expect(link).toBeVisible({ timeout: 90_000 });
   await page.screenshot({ path: `${SHOTS}/06-export-done.png`, fullPage: true });
   const download = page.waitForEvent('download');
@@ -188,7 +204,7 @@ test('古い Mac のかなフォント（SAKURA）を本文に選ぶと、かな
   const gas = new GasSandbox();
   await seed(gas);
   await setupMocks(page, gas);
-  await page.goto('./');
+  await page.goto('./#/calendar');
   await expect(page.locator('.entry-list li')).toHaveCount(7);
   await page.goto('./#/export');
   await page.locator('#from').fill('2026-12-01');
@@ -198,13 +214,15 @@ test('古い Mac のかなフォント（SAKURA）を本文に選ぶと、かな
 
   const fontRequests: string[] = [];
   page.on('request', (r) => { if (r.url().includes('/fonts/extra/')) fontRequests.push(decodeURIComponent(r.url())); });
-  // 見本は PDF と同じ描き方（対応表と輪郭、ない字は Noto Sans JP）の SVG。フォントを変えると字形が変わる
-  await expect(page.locator('.font-sample svg use').first()).toBeAttached({ timeout: 30_000 });
-  const defsOf = async () => (await page.locator('.font-sample svg defs').innerHTML()).replace(/id="t[a-z0-9]+/g, '');
-  const before = await defsOf();
+  const defaultSvg = await page.locator('.font-sample svg defs').innerHTML();
   await page.locator('#body-font').selectOption('sakura');
   await expect.poll(() => fontRequests.some((u) => u.endsWith('SAKURA.TTF'))).toBe(true);
-  await expect.poll(defsOf).not.toBe(before);
+  await expect.poll(async () => (await page.locator('.font-sample svg defs').innerHTML()).replace(/id="t[a-z0-9]+/g, '') !== defaultSvg.replace(/id="t[a-z0-9]+/g, '')).toBe(true);
+  // 見本は PDF と同じ描き方（対応表と輪郭）の SVG。フォントを変えると字形が変わる
+  const sample = page.locator('.font-sample[data-font="sakura"] svg');
+  await expect(sample.locator('use').first()).toBeAttached();
+  const sakuraSvg = await sample.innerHTML();
+  expect(sakuraSvg).toContain('<path');
   expect(fontRequests.some((u) => u.endsWith('SAKURAh.TTF'))).toBe(true);
   expect(fontRequests.some((u) => u.endsWith('SAKURA.TTF'))).toBe(true);
   await page.locator('.font-sample').scrollIntoViewIfNeeded();
@@ -212,6 +230,9 @@ test('古い Mac のかなフォント（SAKURA）を本文に選ぶと、かな
 
   await page.getByRole('button', { name: 'PDFを作る' }).click();
   const link = page.getByRole('link', { name: 'PDFを保存する' });
+  const anyway = page.getByRole('button', { name: 'このまま作る' });
+  await expect(link.or(anyway)).toBeVisible({ timeout: 90_000 });
+  if (await anyway.isVisible()) await anyway.click();
   await expect(link).toBeVisible({ timeout: 90_000 });
   const download = page.waitForEvent('download');
   await link.click();
@@ -244,7 +265,7 @@ test('日ごとの文章のフォント: 入力欄は Noto Sans JP のまま、�
   await expect(page.getByText(/保存しました/)).toBeVisible();
   expect(readJson(gas, '2026-12-21.json').font).toBe('amayadori');
   // 一覧でも、その日のフォントで文章の先頭を描く。選んでいない日は本の本文フォント
-  await page.goto('./#/');
+  await page.goto('./#/calendar');
   const row = page.locator('.entry-list li').filter({ hasText: '2026年12月21日' });
   await expect(row.locator('.entry-text svg use').first()).toBeAttached({ timeout: 30_000 });
   await expect(row.locator('.entry-text')).toHaveText('きょうは ゆきが ふった。雪だるま。');
@@ -269,6 +290,10 @@ test('日ごとの文章のフォント: 入力欄は Noto Sans JP のまま、�
   await page.locator('#binding').selectOption('saddle');
   await page.getByRole('button', { name: 'PDFを作る' }).click();
   const link = page.getByRole('link', { name: 'PDFを保存する' });
+  // 書き出し前のチェックで気になる点があれば、一覧を見せて止まる。その時は「このまま作る」で進める
+  const anyway = page.getByRole('button', { name: 'このまま作る' });
+  await expect(link.or(anyway)).toBeVisible({ timeout: 90_000 });
+  if (await anyway.isVisible()) await anyway.click();
   await expect(link).toBeVisible({ timeout: 90_000 });
   const download = page.waitForEvent('download');
   await link.click();
@@ -291,7 +316,7 @@ test('スマホの幅（360px）: 一覧のカードの文章はカードの幅�
   await relay.saveDay({ date: '2026-12-21', text: 'きょうは あさから ゆきが ふって、えきまで あるいて いった。かえりに パンを かった。', font: 'amayadori' });
   await relay.saveDay({ date: '2026-12-22', text: Array.from({ length: 12 }, (_, i) => `${i + 1}行目の文章`).join('\n'), font: 'aiko' });
   await setupMocks(page, gas);
-  await page.goto('./#/');
+  await page.goto('./#/calendar');
   for (const d of ['20', '21']) {
     const card = page.locator('.entry-list li').filter({ hasText: `2026年12月${d}日` });
     const svg = card.locator('.entry-text svg');

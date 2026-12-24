@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { RELAY_VERSION, RelayClient, RelayError, checkRelayUrl, clearRelaySettings, loadRelaySettings, saveRelaySettings } from '../src/relay';
+import { RELAY_VERSION, THUMBS_VERSION, RelayClient, RelayError, checkRelayUrl, clearRelaySettings, loadRelaySettings, saveRelaySettings } from '../src/relay';
 import { readJpegSize } from '../src/exif';
 import { GasSandbox } from './gasSandbox';
 
@@ -20,7 +20,8 @@ function tinyJpeg(w: number, h: number, tag = 0): Blob {
 describe('中継（gas/Code.gs）を通した保存と読み込み', () => {
   it('ping で版を返す。合言葉が違えば unauthorized', async () => {
     const { relay, gas } = setup();
-    expect(await relay.ping()).toBe(RELAY_VERSION);
+    expect(await relay.ping()).toBe(THUMBS_VERSION);
+    expect(THUMBS_VERSION).toBeGreaterThan(RELAY_VERSION);
     const wrong = new RelayClient({ url: URL_, token: 'wrong' }, gas.fetch);
     await expect(wrong.ping()).rejects.toMatchObject({ code: 'unauthorized' });
     await expect(wrong.ping()).rejects.toThrow('合言葉が違います');
@@ -135,14 +136,38 @@ describe('中継の設定', () => {
   });
 });
 
+describe('カレンダーのサムネイル（中継 version 3）', () => {
+  it('写真と一緒に送った小さな写真を返し、写真を消すと消える。古い記録は null', async () => {
+    const { relay, gas } = setup();
+    await relay.saveDay({ date: '2026-12-01', text: 'a', newPhoto: { blob: tinyJpeg(2400, 1800), width: 2400, height: 1800, thumb: tinyJpeg(240, 180, 7) } });
+    await relay.saveDay({ date: '2026-12-02', text: 'b', newPhoto: { blob: tinyJpeg(2400, 1800), width: 2400, height: 1800 } });
+    await relay.saveDay({ date: '2026-12-03', text: 'c' });
+    const t = await relay.thumbs(['2026-12-01', '2026-12-02', '2026-12-03']);
+    expect(readJpegSize(t.get('2026-12-01')!)).toEqual({ width: 240, height: 180 });
+    expect(t.get('2026-12-02')).toBeNull();
+    expect(t.get('2026-12-03')).toBeNull();
+    // 一覧にはサムネイルのファイルが混ざらない
+    expect([...(await relay.listDays()).keys()]).toEqual(['2026-12-01', '2026-12-02', '2026-12-03']);
+    await relay.saveDay({ date: '2026-12-01', text: 'a', removePhoto: true });
+    expect(gas.file('2026-12-01.thumb.jpg')).toBeUndefined();
+    expect((await relay.thumbs(['2026-12-01'])).get('2026-12-01')).toBeNull();
+    await relay.saveDay({ date: '2026-12-02', text: 'b', newPhoto: { blob: tinyJpeg(100, 100), width: 100, height: 100, thumb: tinyJpeg(24, 24) } });
+    await relay.deleteDay('2026-12-02');
+    expect(gas.file('2026-12-02.thumb.jpg')).toBeUndefined();
+  });
+});
+
 describe('日ごとのフォントの保存', () => {
   it('font を JSON に入れて読み戻す。入れなければ項目なし（前の版の JSON と同じ）', async () => {
     const { relay, gas } = setup();
     await relay.saveDay({ date: '2026-12-05', text: 'a', font: 'aiko' });
     expect((await relay.getDay('2026-12-05'))!.entry.font).toBe('aiko');
     expect(JSON.parse(new TextDecoder().decode(gas.file('2026-12-05.json')!.bytes)).font).toBe('aiko');
+    // 一覧にもフォントが出る（説明欄の区切りのあと）。文章の先頭は区切りの前だけ
+    expect((await relay.listDays()).get('2026-12-05')).toMatchObject({ excerpt: 'a', font: 'aiko' });
     await relay.saveDay({ date: '2026-12-05', text: 'b', font: null });
     expect((await relay.getDay('2026-12-05'))!.entry.font).toBeUndefined();
-    expect(JSON.parse(new TextDecoder().decode(gas.file('2026-12-05.json')!.bytes))).not.toHaveProperty('font');
+    expect((await relay.listDays()).get('2026-12-05')!.font).toBeUndefined();
+    expect((await relay.listDays()).get('2026-12-05')!.excerpt).toBe('b');
   });
 });
