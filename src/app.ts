@@ -400,6 +400,7 @@ export class App {
 
   /** el の幅で折り返し直す関数（幅が変わったら描き直す） */
   private wrapRedraw = new WeakMap<HTMLElement, { width: number; draw: () => void }>();
+  private drawTicket = new WeakMap<HTMLElement, number>();
   private wrapObserver = typeof ResizeObserver !== 'undefined'
     ? new ResizeObserver((items) => {
       for (const it of items) {
@@ -415,19 +416,24 @@ export class App {
    * 字の大きさは el の文字の大きさ（入力欄と同じ）。折り返しは el の幅に合わせる（印刷の改行とは違う。文中の改行はそのまま）。
    */
   private async drawDayText(el: HTMLElement, text: string, fontId: string): Promise<void> {
+    const ticket = (this.drawTicket.get(el) ?? 0) + 1;
+    this.drawTicket.set(el, ticket);
     const face = await this.outlineFaceFor(fontId);
     const [{ linesSvg }, { wrapText }] = await Promise.all([import('./svgText'), import('./wrap')]);
+    // 読み込みを待つ間に、新しい文章で描き直しが始まっていたら、古い方は描かない
+    if (this.drawTicket.get(el) !== ticket) return;
     const body = face.sanitize(normalizeText(text));
     const draw = () => {
       const cs = getComputedStyle(el);
       const width = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      // まだ画面に並んでいない（幅が 0）時は、並んだあと（大きさの変化）に描く
+      this.wrapRedraw.set(el, { width: el.clientWidth, draw });
       if (width <= 0) return;
       const size = parseFloat(cs.fontSize) || 16;
       const gap = size * 1.7;
       const lines = wrapText(body, width, (t) => face.width(t, size), { hang: false });
       while (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
       el.innerHTML = linesSvg(lines, face, { width, height: (lines.length - 1) * gap + size * 1.5, size, lineGap: gap, label: text });
-      this.wrapRedraw.set(el, { width: el.clientWidth, draw });
     };
     draw();
     this.wrapObserver?.observe(el);
