@@ -113,7 +113,8 @@ textarea:focus, input:focus, select:focus { outline: 2px solid var(--accent); ou
 .export .check > label { margin: 0; }
 .export .check p { grid-column: 2; margin: 2px 0 0; }
 .export .check input { width: 22px; height: 22px; }
-.export .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.export .two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+.export .two input { width: 100%; min-width: 0; box-sizing: border-box; }
 .export .two .field { margin: 8px 0; }
 .summary { padding: 12px 14px; background: #eef1fb; border-radius: 12px; }
 .export > .btn.primary { width: 100%; }
@@ -150,10 +151,62 @@ textarea:focus, input:focus, select:focus { outline: 2px solid var(--accent); ou
 
 .font-sample { padding: 10px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; line-height: 1.8; margin: 4px 0 14px; }
 
-/* 日ごとの文章のフォント */
+/* カレンダーのサムネイル */
+.cal-day .cal-thumb { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 10px; }
+.cal-day.has-thumb > span { position: relative; z-index: 1; align-self: start; justify-self: start; margin: 2px 4px; font-size: 0.75rem; padding: 0 4px; border-radius: 6px; background: rgb(0 0 0 / 0.45); color: #fff; }
+.cal-day.has-thumb::after { display: none; }
+.links { margin: 18px 0 80px; }
+
+/* 記録の画面 */
+.suggest:empty { display: none; }
+.suggest { margin: 10px 0; padding: 10px 12px; background: #fff7e6; border: 1px solid #f0d9a8; border-radius: 12px; }
+.suggest p { margin: 0 0 8px; }
+.suggest-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.text-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-top: 14px; }
+.badge { font-size: 0.8rem; padding: 2px 8px; border-radius: 999px; }
+.badge:empty { display: none; }
+.badge.ok { background: #e6f4ea; color: #1e6b35; }
+.badge.pending { background: #fff3d6; color: #8a5a00; }
+.badge.bad { background: #fde8e8; color: var(--danger); }
 .font-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin: 6px 0 2px; }
 .font-row label { font-size: 0.9rem; }
 .font-row select { min-width: 0; width: 100%; }
+#text-warn:empty { display: none; }
+#text-warn { margin: -6px 0 12px; }
+
+/* 書き出し: 分冊・チェック・プレビュー */
+.volumes:empty { display: none; }
+.volumes { margin: 10px 0; padding: 10px 14px; border: 1px solid #f0d9a8; background: #fff7e6; border-radius: 12px; }
+.volumes ol { margin: 6px 0 0; padding-left: 1.4em; }
+.volumes li { margin: 6px 0; }
+.btn.small { min-height: 36px; padding: 4px 12px; font-size: 0.85rem; margin-left: 6px; }
+.export-actions { display: grid; grid-template-columns: 1fr; gap: 10px; margin: 14px 0; }
+.export-actions .btn { width: 100%; }
+.check-list { list-style: none; padding: 0; margin: 8px 0 16px; }
+.check-list > li { display: grid; grid-template-columns: 26px 1fr; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.check-list .mark { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; font-weight: 700; font-size: 0.8rem; }
+.check-list .ok .mark { background: #e6f4ea; color: #1e6b35; }
+.check-list .ng .mark { background: #fff3d6; color: #8a5a00; }
+.check-list ul { margin: 4px 0 0; padding-left: 1.2em; font-size: 0.9rem; }
+.pv-spread { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; max-width: 520px; margin: 8px auto; }
+.pv-page { position: relative; aspect-ratio: 148 / 210; background: #fff; box-shadow: 0 2px 10px rgb(0 0 0 / 0.18); container-type: inline-size; overflow: hidden; color: #222; }
+.pv-page.blank { background: #f4f4f4; }
+.pv-page > div { position: absolute; }
+.pv-date { font-size: calc(100cqw * 11 * 0.35278 / 148); white-space: nowrap; line-height: 1; }
+.pv-photo { display: grid; place-items: center; }
+.pv-photo img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.pv-text { font-size: calc(100cqw * 10 * 0.35278 / 148); line-height: calc(100cqw * 17 * 0.35278 / 148); overflow: hidden; }
+.pv-line { white-space: pre; }
+.pv-folio { font-size: calc(100cqw * 7.5 * 0.35278 / 148); text-align: center; line-height: 1; color: #666; }
+.pv-margin { border: 1px dashed rgb(90 111 214 / 0.45); pointer-events: none; }
+.month-parts { padding-left: 1.2em; }
+.month-parts li { margin: 8px 0; }
+.pdf-links { display: inline-flex; flex-wrap: wrap; gap: 8px; margin: 4px 0; }
+.backup h2 { font-size: 1.05rem; margin: 22px 0 6px; }
+.backup .field { margin: 12px 0; }
+.backup .field > label { display: block; font-weight: 600; margin-bottom: 6px; }
+.backup input[type='file'], .backup select { max-width: 100%; }
+
 /* 文章を PDF と同じ字形で描いた SVG */
 .text-preview { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 4px 0 14px; color: #222; font-size: 1rem; }
 .text-preview svg { display: block; width: 100%; height: auto; }
@@ -176,3 +229,4 @@ textarea:focus, input:focus, select:focus { outline: 2px solid var(--accent); ou
 .ws-mirror .ws-sp::after { content: '·'; left: 50%; transform: translateX(-50%); font-weight: 700; }
 .ws-mirror .ws-zsp::after { content: '□'; left: 50%; transform: translateX(-50%); }
 .ws-mirror .ws-nl::after { content: '↵'; left: 0.1em; white-space: nowrap; }
+.pv-date svg, .pv-text svg { display: block; width: 100%; height: auto; }

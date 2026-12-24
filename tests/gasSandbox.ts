@@ -56,6 +56,7 @@ export class GasSandbox {
       isTrashed: () => f.trashed,
       setTrashed: (t: boolean) => { f.trashed = t; f.updated = now(); },
       setContent: (s: string) => { f.bytes = new TextEncoder().encode(s); f.updated = now(); return wrapFile(f); },
+      getThumbnail: () => null,
       getBlob: () => ({
         getDataAsString: () => new TextDecoder().decode(f.bytes),
         getBytes: () => Array.from(f.bytes, (b) => (b > 127 ? b - 256 : b)),

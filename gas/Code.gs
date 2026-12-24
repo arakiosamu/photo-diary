@@ -3,7 +3,7 @@ const TOKEN = 'ここに合言葉';
 const FOLDER_NAME = '写真日記';
 
 function doGet() {
-  return out_({ ok: true, app: 'photo-diary', version: 2 });
+  return out_({ ok: true, app: 'photo-diary', version: 3 });
 }
 
 function doPost(e) {
@@ -17,10 +17,11 @@ function doPost(e) {
   try {
     const folder = folder_();
     switch (req.action) {
-      case 'ping':   return out_({ ok: true, version: 2 });
+      case 'ping':   return out_({ ok: true, version: 3 });
       case 'list':   return out_({ ok: true, entries: list_(folder) });
       case 'get':    return out_({ ok: true, entry: get_(folder, req.date) });
       case 'save':   return out_({ ok: true, entry: locked_(() => save_(folder, req)) });
+      case 'thumbs': return out_({ ok: true, thumbs: thumbs_(folder, req.dates) });
       case 'delete': locked_(() => delete_(folder, req.date)); return out_({ ok: true });
       default:       return out_({ ok: false, error: 'unknown_action' });
     }
@@ -60,7 +61,7 @@ function file_(folder, name) {
   return null;
 }
 
-// 日付・更新日時・写真の有無だけを返す（文章は get で読む）
+// 日付・更新日時・写真の有無・文章の先頭・フォントを返す（文章の全体は get で読む）
 function list_(folder) {
   const map = {};
   const it = folder.getFiles();
@@ -74,7 +75,10 @@ function list_(folder) {
       e.hasPhoto = true;
     } else {
       e.updatedAt = f.getLastUpdated().toISOString();
-      e.excerpt = f.getDescription() || '';
+      // 説明欄は「文章の先頭40字」＋（フォントを選んだ日は）区切り（\u001f）とフォントの id
+      const desc = String(f.getDescription() || '').split('\u001f');
+      e.excerpt = desc[0];
+      if (desc[1]) e.font = desc[1];
     }
   }
   return Object.keys(map).sort().map(k => map[k]).filter(e => e.updatedAt);
@@ -93,6 +97,7 @@ function get_(folder, date) {
 
 // req.entry: 日付・文章などの JSON（photo は含めない）
 // req.photo: 写真の base64（JPEG）。省略すると写真はそのまま、null だと写真を消す
+// req.thumb: カレンダー用の小さな写真の base64（JPEG）。写真と一緒に送る（version 3 から）
 function save_(folder, req) {
   const date = date_(req.date);
   const entry = Object.assign({}, req.entry || {}, { date: date, updatedAt: new Date().toISOString() });
@@ -100,21 +105,38 @@ function save_(folder, req) {
   const json = JSON.stringify(entry);
   const j = file_(folder, date + '.json');
   const file = j ? j.setContent(json) : folder.createFile(date + '.json', json, 'application/json');
-  file.setDescription(String(entry.text || '').slice(0, 40));
+  file.setDescription(String(entry.text || '').slice(0, 40) + (entry.font ? '\u001f' + String(entry.font).slice(0, 40) : ''));
   if (req.photo !== undefined) {
-    const old = file_(folder, date + '.jpg');
-    if (old) old.setTrashed(true);
+    [date + '.jpg', date + '.thumb.jpg'].forEach(name => {
+      const old = file_(folder, name);
+      if (old) old.setTrashed(true);
+    });
     if (req.photo) {
-      const blob = Utilities.newBlob(Utilities.base64Decode(req.photo), 'image/jpeg', date + '.jpg');
-      folder.createFile(blob);
+      folder.createFile(Utilities.newBlob(Utilities.base64Decode(req.photo), 'image/jpeg', date + '.jpg'));
+      if (req.thumb) folder.createFile(Utilities.newBlob(Utilities.base64Decode(req.thumb), 'image/jpeg', date + '.thumb.jpg'));
     }
   }
   return entry;
 }
 
+// カレンダー用の小さな写真（base64）。保存の時に作ったものがなければ、ドライブのサムネイルを使う
+function thumbs_(folder, dates) {
+  const out = {};
+  (dates || []).slice(0, 62).forEach(d => {
+    date_(d);
+    const t = file_(folder, d + '.thumb.jpg');
+    if (t) { out[d] = Utilities.base64Encode(t.getBlob().getBytes()); return; }
+    const p = file_(folder, d + '.jpg');
+    let b = null;
+    try { b = p && p.getThumbnail(); } catch (err) { b = null; }
+    out[d] = b ? Utilities.base64Encode(b.getBytes()) : null;
+  });
+  return out;
+}
+
 function delete_(folder, date) {
   date_(date);
-  [date + '.json', date + '.jpg'].forEach(name => {
+  [date + '.json', date + '.jpg', date + '.thumb.jpg'].forEach(name => {
     const f = file_(folder, name);
     if (f) f.setTrashed(true);
   });

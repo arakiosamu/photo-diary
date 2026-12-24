@@ -1,20 +1,23 @@
 import { h } from './dom';
 import { withWhitespaceMarks } from './whitespaceMarks';
-import { addDays, formatJa, isYmd, monthBounds, parseYmd, today, type Ymd } from './dates';
+import { addDays, formatJa, formatJaShort, isYmd, monthBounds, parseYmd, today, type Ymd } from './dates';
 import {
-  FOLDER_NAME, RELAY_VERSION, RelayClient, RelayError, checkRelayUrl, clearRelaySettings, loadRelaySettings, saveRelaySettings,
+  FOLDER_NAME, RELAY_VERSION, THUMBS_VERSION, RelayClient, RelayError, checkRelayUrl, clearRelaySettings, loadRelaySettings, saveRelaySettings,
   type DayInfo, type DayPhoto,
 } from './relay';
 import { MAX_GRAPHEMES, graphemeCount, normalizeText } from './text';
-import { processPhoto, brightenJpeg, type ProcessedPhoto } from './image';
-import { DIARY, effectiveDpi, TARGET_DPI } from './layout';
-import { BINDING_LABEL, planPages, PageCountError, type Binding } from './pagination';
+import { processPhoto, brightenJpeg, makeThumb, type ProcessedPhoto } from './image';
+import { DIARY, MARGIN, CONTENT_W, TRIM_W_MM, TRIM_H_MM, contentLeft, effectiveDpi, maxTextLines, mm, TARGET_DPI } from './layout';
+import { BINDING_LABEL, planPages, splitVolumes, PageCountError, type Binding } from './pagination';
+import { estimateLines, findUnprintable } from './checks';
+import { readJpegSize } from './exif';
+import { makeBackupParts, readBackup, type RestoreDay } from './backup';
+import type { BookCheck, BuildOptions } from './pdf';
+import type { OutlineFace } from './svgText';
+import type { OutlineFont } from './textface';
 import { COVER_ARTS, COVER_KEYS, COVER_SET, coverArt, type CoverArtSpec } from './coverDesign';
 import { DEFAULT_BRIGHTEN } from './color';
 import type { DiaryEntryJson, PrintEntry } from './types';
-import type { OutlineFace } from './svgText';
-import type { BuildOptions } from './pdf';
-import type { OutlineFont } from './textface';
 import { BODY_FONTS, DEFAULT_BODY_FONT, DEFAULT_TITLE_FONT, TITLE_FONTS, titleFontUrl, type FontSources, type TitleFontDef } from './titleFonts';
 import heroUrl from '../assets/web/sozai_A_480.jpg?url';
 import headerUrl from '../assets/web/sozai_L_480.jpg?url';
@@ -80,7 +83,12 @@ export class App {
   /** 読み込んだ日の日記と写真（中継の get は写真も一緒に返すので、まとめて覚える） */
   private dayCache = new Map<Ymd, { entry: DiaryEntryJson; photo: DayPhoto | null }>();
   private leaveGuard: (() => boolean) | null = null;
-
+  /** 中継の版（3 以上ならサムネイルを読める） */
+  private relayVersion = 0;
+  /** カレンダーのサムネイル（object URL。写真のない日・読めなかった日は null） */
+  private thumbs = new Map<Ymd, string | null>();
+  /** 撮影日の記録に移す時に持っていく写真と文章 */
+  private carry: { date: Ymd; photo: ProcessedPhoto & { name: string }; text: string | null } | null = null;
   /** 画面で文章を描く字形（フォントの id → 読み込み中または読み込んだもの） */
   private outlineFaces = new Map<string, Promise<OutlineFace>>();
   private notoOutline: Promise<OutlineFont> | null = null;
@@ -136,6 +144,7 @@ export class App {
     this.renderBusy('Google ドライブを読み込んでいます…');
     try {
       const version = await this.relay!.ping();
+      this.relayVersion = version;
       if (version < RELAY_VERSION) {
         throw new RelayError(`中継（Apps Script）が古い版（version ${version}）です。リポジトリの gas/Code.gs で中継を新しい版にして、「デプロイを管理」から新しいバージョンでデプロイし直してください。`, 'old_relay');
       }
@@ -155,7 +164,10 @@ export class App {
     if (!this.state.loaded) return this.connect();
     if (view === 'day' && arg && isYmd(arg)) return this.renderDay(arg);
     if (view === 'export') return this.renderExport();
-    return this.renderCalendar();
+    if (view === 'backup') return this.renderBackup();
+    if (view === 'calendar') return this.renderCalendar();
+    // 開いた時は今日の記録の画面
+    return this.renderDay(today());
   }
 
   // ---------- 共通 ----------
@@ -223,6 +235,7 @@ export class App {
         this.relay = client;
         this.state.loaded = false;
         this.dayCache.clear();
+        this.relayVersion = version;
         status.textContent = version < RELAY_VERSION ? '' : '保存しました。';
         if (location.hash !== '#/') location.hash = '#/';
         else await this.connect();
@@ -246,7 +259,7 @@ export class App {
         }, 'この端末から設定を消す')
       : null;
     this.mount(
-      first ? h('span') : this.header('中継の設定', { back: '#/' }),
+      first ? h('span') : this.header('中継の設定', { back: '#/calendar' }),
       h(
         'main',
         { class: first ? 'hero' : 'page' },
@@ -255,6 +268,10 @@ export class App {
         first ? h('p', {}, '毎日、写真1枚と200字までの文章を記録します。') : null,
         h('p', { class: 'small' }, `記録は Google ドライブの「${FOLDER_NAME}」フォルダに保存されます。ドライブへは、自分でデプロイした Google Apps Script の中継を通して保存します（README の手順）。URL と合言葉はこの端末にだけ保存します。`),
         form,
+        cur ? h('p', {}, h('a', { class: 'btn', href: '#/backup' }, 'バックアップ（ZIP）と復元')) : null,
+        cur && this.relayVersion && this.relayVersion < THUMBS_VERSION
+          ? h('p', { class: 'small muted' }, `中継は version ${this.relayVersion} です。gas/Code.gs の新しい版（version ${THUMBS_VERSION}）でデプロイし直すと、カレンダーに写真の小さな画像が出ます。`)
+          : null,
         forget,
       ),
     );
@@ -269,23 +286,53 @@ export class App {
     const t = today();
     const grid = h('div', { class: 'cal-grid', role: 'grid' }, ...WEEK.map((w, i) => h('div', { class: `cal-wd ${i === 0 ? 'sun' : i === 6 ? 'sat' : ''}` }, w)));
     for (let i = 0; i < startPad; i++) grid.append(h('div', { class: 'cal-pad' }));
+    const cells = new Map<Ymd, HTMLElement>();
     for (let d = first; d <= last; d = addDays(d, 1)) {
-      const has = this.state.days.has(d);
+      const info = this.state.days.get(d);
       const wd = parseYmd(d).getDay();
-      grid.append(
-        h(
-          'a',
-          {
-            class: `cal-day ${has ? 'has' : ''} ${d === t ? 'today' : ''} ${wd === 0 ? 'sun' : wd === 6 ? 'sat' : ''} ${d > t ? 'future' : ''}`,
-            href: `#/day/${d}`,
-            'aria-label': `${formatJa(d)}${has ? '（記録あり）' : ''}`,
-          },
-          h('span', {}, String(parseYmd(d).getDate())),
-        ),
+      const cell = h(
+        'a',
+        {
+          class: `cal-day ${info ? 'has' : ''} ${d === t ? 'today' : ''} ${wd === 0 ? 'sun' : wd === 6 ? 'sat' : ''} ${d > t ? 'future' : ''}`,
+          href: `#/day/${d}`,
+          'aria-label': `${formatJa(d)}${info ? '（記録あり）' : ''}`,
+        },
+        h('span', {}, String(parseYmd(d).getDate())),
       );
+      cells.set(d, cell);
+      grid.append(cell);
     }
-    const bookFontId = loadBodyFontChoice();
+    const showThumb = (d: Ymd) => {
+      const url = this.thumbs.get(d);
+      const cell = cells.get(d);
+      if (!url || !cell || cell.querySelector('img')) return;
+      cell.classList.add('has-thumb');
+      cell.prepend(h('img', { src: url, alt: '', class: 'cal-thumb' }));
+    };
     const monthEntries = [...this.state.days.values()].filter((d) => d.date >= first && d.date <= last).sort((a, b) => b.date.localeCompare(a.date));
+    // サムネイル: 読んだことのある日の写真から作り、ほかは中継から読む（version 3 から）
+    void (async () => {
+      const want = monthEntries.filter((d) => d.hasPhoto && !this.thumbs.has(d.date)).map((d) => d.date);
+      for (const d of want) {
+        const cached = this.dayCache.get(d)?.photo;
+        if (cached) {
+          const b = await makeThumb(cached.blob);
+          this.thumbs.set(d, b ? URL.createObjectURL(b) : null);
+        }
+      }
+      monthEntries.forEach((d) => showThumb(d.date));
+      const rest = want.filter((d) => !this.thumbs.has(d));
+      if (!rest.length || this.relayVersion < THUMBS_VERSION) return;
+      try {
+        const got = await this.relay!.thumbs(rest);
+        for (const d of rest) {
+          const bytes = got.get(d);
+          this.thumbs.set(d, bytes ? URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'image/jpeg' })) : null);
+          showThumb(d);
+        }
+      } catch { /* サムネイルがなくても使える */ }
+    })();
+    const bookFontId = loadBodyFontChoice();
     const list = h(
       'ul',
       { class: 'entry-list' },
@@ -294,8 +341,8 @@ export class App {
         // 改行はそのまま（中継は説明欄に文章の先頭40字を改行ごと入れている）。末尾の改行だけ落とす
         const excerpt = normalizeText(d.excerpt).replace(/\n+$/, '');
         const text = h('span', { class: 'entry-text' }, excerpt || '（文章なし）');
+        const fontId = this.dayFontOf(d.date) ?? bookFontId;
         if (excerpt) {
-          const fontId = this.dayFontOf(d.date) ?? bookFontId;
           void Promise.all([this.outlineFaceFor(fontId), import('./svgText'), import('./wrap')]).then(([face, { linesSvg }, { wrapText }]) => {
             const line = face.sanitize(excerpt);
             const size = DIARY.textSize;
@@ -342,14 +389,23 @@ export class App {
           h('button', { class: 'icon-btn', onclick: () => shift(1), 'aria-label': '次の月' }, '›'),
         ),
         grid,
-        h('p', { class: 'muted small' }, `この月の記録: ${monthEntries.length}日／全部で ${this.state.days.size}日`),
+        h('p', { class: 'muted small' }, `この月の記録: ${monthEntries.length}日／全部で ${this.state.days.size}日。日付を押すと、その日の記録を書き直したり削除したりできます。`),
         monthEntries.length ? list : h('p', { class: 'muted empty' }, 'この月の記録はまだありません。'),
+        h('p', { class: 'links' }, h('a', { class: 'btn link', href: '#/backup' }, 'バックアップ（ZIP）と復元')),
         h('a', { class: 'fab', href: `#/day/${t}` }, '今日を書く'),
       ),
     );
   }
 
   // ---------- 1日の記録 ----------
+
+  /** その日に選んだ文章のフォント（読んだ日の JSON か、中継の一覧（version 3）から）。選んでいなければ null */
+  private dayFontOf(date: Ymd): string | null {
+    // 読んだ日の JSON → 中継の一覧（version 3）→ この端末で覚えている分（古い中継の時）
+    const cached = this.dayCache.get(date);
+    const f = cached ? cached.entry.font : this.state.days.get(date)?.font ?? (this.relayVersion < THUMBS_VERSION ? loadDayFonts()[date] : undefined);
+    return f && BODY_FONTS.some((b) => b.id === f) ? f : null;
+  }
 
   /** その日の日記と写真（一度読んだら覚えておく）。ない日は null。 */
   private async getDay(date: Ymd): Promise<{ entry: DiaryEntryJson; photo: DayPhoto | null } | null> {
@@ -415,13 +471,13 @@ export class App {
    * 文章を、その日のフォントの字形（漢字などは Noto Sans JP で補う。PDF と同じ字形）で、SVG にして el に入れる。
    * 字の大きさは el の文字の大きさ（入力欄と同じ）。折り返しは el の幅に合わせる（印刷の改行とは違う。文中の改行はそのまま）。
    */
-  private async drawDayText(el: HTMLElement, text: string, fontId: string): Promise<void> {
+  private async drawDayText(el: HTMLElement, text: string, fontId: string): Promise<{ lines: number; maxLines: number } | null> {
     const ticket = (this.drawTicket.get(el) ?? 0) + 1;
     this.drawTicket.set(el, ticket);
     const face = await this.outlineFaceFor(fontId);
-    const [{ linesSvg }, { wrapText }] = await Promise.all([import('./svgText'), import('./wrap')]);
+    const [{ linesSvg, wrapLikePdf }, { wrapText }] = await Promise.all([import('./svgText'), import('./wrap')]);
     // 読み込みを待つ間に、新しい文章で描き直しが始まっていたら、古い方は描かない
-    if (this.drawTicket.get(el) !== ticket) return;
+    if (this.drawTicket.get(el) !== ticket) return null;
     const body = face.sanitize(normalizeText(text));
     const draw = () => {
       const cs = getComputedStyle(el);
@@ -437,16 +493,9 @@ export class App {
     };
     draw();
     this.wrapObserver?.observe(el);
-  }
-
-  /**
-   * その日に選んだ文章のフォント。読んだ日の JSON か、この端末で覚えている分から（中継の一覧にはフォントがないため）。
-   * 選んでいなければ null（本の本文フォント）。
-   */
-  private dayFontOf(date: Ymd): string | null {
-    const cached = this.dayCache.get(date);
-    const f = cached ? cached.entry.font : loadDayFonts()[date];
-    return f && BODY_FONTS.some((b) => b.id === f) ? f : null;
+    // あふれの確かめ用に、PDF と同じ折り返しでの行数を返す（画面の折り返しとは別）
+    const pdf = wrapLikePdf(text, face);
+    return { lines: pdf.lines.length, maxLines: pdf.maxLines };
   }
 
   private async renderDay(date: Ymd) {
@@ -466,11 +515,19 @@ export class App {
 
     let newPhoto: (ProcessedPhoto & { name: string }) | null = null;
     let removePhoto = false;
-    let dirty = false;
+    let photoDirty = false;
+    let textDirty = false;
+    let fontDirty = false;
+    let failed = false;
+    /** この画面で一度「上書きする」と答えたら、もう聞かない */
+    let overwriteOk = false;
     let objectUrl: string | null = null;
+    const dirty = () => photoDirty || textDirty || fontDirty;
+    const draftKey = `photo-diary.draft.${date}`;
 
     const preview = h('div', { class: 'photo-box' });
     const dpiNote = h('p', { class: 'small warn', role: 'status' });
+    const suggest = h('div', { class: 'suggest', role: 'status' });
     const showPhoto = (blob: Blob | null, w?: number, hgt?: number) => {
       if (objectUrl) URL.revokeObjectURL(objectUrl);
       objectUrl = blob ? URL.createObjectURL(blob) : null;
@@ -478,25 +535,50 @@ export class App {
       dpiNote.textContent = '';
       if (w && hgt) {
         const dpi = effectiveDpi(w, hgt);
-        if (dpi < TARGET_DPI) dpiNote.textContent = `この写真は小さいため、印刷すると少しぼやけるかもしれません（約${Math.round(dpi)}dpi）。`;
+        if (dpi < TARGET_DPI) dpiNote.textContent = `この写真は小さいため、印刷すると少しぼやけるかもしれません（約${Math.round(dpi)}dpi。300dpi 以上が目安）。`;
       }
     };
     showPhoto(photo?.blob ?? null, photo?.width, photo?.height);
 
     const status = h('p', { class: 'small', role: 'status' });
+    const badge = h('span', { class: 'badge' });
+
+    /** 撮影日の記録に、この写真を持って移る */
+    const moveTo = (d: Ymd) => {
+      if (!newPhoto) return;
+      if (this.state.days.get(d)?.hasPhoto && !confirm(`${formatJa(d)}にはもう写真があります。この写真に差し替えますか？（保存するまでドライブは変わりません）`)) return;
+      const carryText = !files && textDirty && textarea.value.trim() ? textarea.value : null;
+      this.carry = { date: d, photo: newPhoto, text: carryText };
+      newPhoto = null;
+      photoDirty = false;
+      if (carryText !== null) textDirty = false;
+      location.hash = `#/day/${d}`;
+    };
+
     const onFile = async (input: HTMLInputElement) => {
       const file = input.files?.[0];
       input.value = '';
       if (!file) return;
       status.textContent = '写真を整えています…';
+      suggest.replaceChildren();
       try {
         const p = await processPhoto(file);
         newPhoto = { ...p, name: file.name };
         removePhoto = false;
-        dirty = true;
+        photoDirty = true;
         showPhoto(p.blob, p.width, p.height);
         status.textContent = '';
         updateSave();
+        if (p.dateTaken && p.dateTaken !== date && isYmd(p.dateTaken)) {
+          const d = p.dateTaken;
+          suggest.replaceChildren(
+            h('p', {}, `この写真の撮影日は ${formatJa(d)}です。`),
+            h('div', { class: 'suggest-row' },
+              h('button', { class: 'btn', type: 'button', onclick: () => moveTo(d) }, '撮影日の記録にする'),
+              h('button', { class: 'btn link', type: 'button', onclick: () => suggest.replaceChildren() }, 'この日のままにする'),
+            ),
+          );
+        }
       } catch (e) {
         status.textContent = e instanceof Error ? e.message : '写真を読み込めませんでした';
       }
@@ -506,93 +588,155 @@ export class App {
     camera.addEventListener('change', () => onFile(camera));
     gallery.addEventListener('change', () => onFile(gallery));
 
-    const textarea = h('textarea', { id: 'diary-text', rows: 7, placeholder: '今日のこと（200字まで）', 'aria-describedby': 'counter' }) as HTMLTextAreaElement;
-    textarea.value = entry?.text ?? '';
-    // 入力欄は Noto Sans JP のまま。選んだフォントでの見え方は、下のプレビュー（PDF と同じ描き方）で見せる
-    textarea.style.fontFamily = `${notoFamily()}, system-ui, sans-serif`;
-
     // 文章のフォント（その日ごと。選ばなければ本を作る画面の本文フォント）
     const bookFont = BODY_FONTS.find((f) => f.id === loadBodyFontChoice())!;
-    const savedFont = entry?.font && BODY_FONTS.some((f) => f.id === entry!.font) ? entry.font : '';
     const fontSel = h(
       'select',
       { id: 'day-font' },
       h('option', { value: '' }, `本の設定に合わせる（${bookFont.label}）`),
       ...BODY_FONTS.map((f) => h('option', { value: f.id }, f.label)),
     ) as HTMLSelectElement;
-    fontSel.value = savedFont;
-    const textPreview = h('div', { class: 'text-preview' });
+    fontSel.value = entry?.font && BODY_FONTS.some((f) => f.id === entry!.font) ? entry.font : '';
+
+    const textarea = h('textarea', { id: 'diary-text', rows: 7, placeholder: '今日のこと（200字まで）', 'aria-describedby': 'counter text-warn' }) as HTMLTextAreaElement;
+    textarea.value = entry?.text ?? '';
+    // 入力欄は Noto Sans JP のまま。選んだフォントでの見え方は、下のプレビュー（PDF と同じ描き方）で見せる
+    textarea.style.fontFamily = `${notoFamily()}, system-ui, sans-serif`;
+    const textPreview = h('div', { class: 'text-preview', 'aria-live': 'off' });
+    /** プレビューで測った行数（フォントを読む前は null。読む前は目安で知らせる） */
+    let exact: { lines: number; maxLines: number } | null = null;
     let previewSeq = 0;
-    const drawPreview = async () => {
+    const applyFont = async () => {
       const id = fontSel.value || bookFont.id;
       const seq = ++previewSeq;
       try {
-        await this.drawDayText(textPreview, normalizeText(textarea.value), id);
+        const r = await this.drawDayText(textPreview, normalizeText(textarea.value), id);
+        if (seq !== previewSeq || !r) return;
+        exact = r;
+        updateSave();
       } catch (e) {
-        if (seq === previewSeq) textPreview.replaceChildren(h('p', { class: 'small muted' }, e instanceof Error ? e.message : String(e)));
+        if (seq !== previewSeq) return;
+        textPreview.replaceChildren(h('p', { class: 'small muted' }, e instanceof Error ? e.message : String(e)));
       }
     };
     let previewTimer = 0;
-    textarea.addEventListener('input', () => {
+    const schedulePreview = () => {
       clearTimeout(previewTimer);
-      previewTimer = window.setTimeout(() => void drawPreview(), 120);
-    });
+      previewTimer = window.setTimeout(() => void applyFont(), 120);
+    };
     fontSel.addEventListener('change', () => {
-      dirty = textChanged() || fontSel.value !== savedFontNow;
+      fontDirty = fontSel.value !== (entry?.font ?? '');
+      exact = null;
+      void applyFont();
       updateSave();
-      void drawPreview();
     });
-    let savedFontNow = savedFont;
-    const textChanged = () => normalizeText(textarea.value) !== (entry?.text ?? '');
+
+    // 撮影日から移ってきた写真・前に保存できなかった文章
+    if (this.carry?.date === date) {
+      const c = this.carry;
+      this.carry = null;
+      newPhoto = c.photo;
+      photoDirty = true;
+      showPhoto(c.photo.blob, c.photo.width, c.photo.height);
+      if (c.text !== null && !entry) { textarea.value = c.text; textDirty = true; }
+      status.textContent = photo ? '写真を差し替えます（保存するまでドライブの写真は変わりません）。' : '撮影日の記録に写真を移しました。保存してください。';
+    }
+    try {
+      const draft = JSON.parse(localStorage.getItem(draftKey) ?? 'null');
+      if (draft && typeof draft.text === 'string' && draft.text !== (entry?.text ?? '')) {
+        textarea.value = draft.text;
+        if (typeof draft.font === 'string') fontSel.value = draft.font;
+        textDirty = true;
+        fontDirty = fontSel.value !== (entry?.font ?? '');
+        status.textContent = '前に保存できなかった文章を戻しました。写真は戻せないので、選び直してください。';
+      }
+    } catch { /* 下書きなし */ }
+
     const counter = h('p', { id: 'counter', class: 'counter', 'aria-live': 'polite' });
+    const textWarn = h('p', { id: 'text-warn', class: 'small warn', 'aria-live': 'polite' });
     const saveBtn = h('button', { class: 'btn primary', onclick: () => save() }, '保存する') as HTMLButtonElement;
     const updateSave = () => {
-      const n = graphemeCount(normalizeText(textarea.value));
+      const text = normalizeText(textarea.value);
+      const n = graphemeCount(text);
       const left = MAX_GRAPHEMES - n;
       counter.textContent = left >= 0 ? `残り ${left} 字` : `${-left} 字オーバー`;
       counter.classList.toggle('over', left < 0);
-      saveBtn.disabled = left < 0 || (!dirty && !!files);
+      const warns: string[] = [];
+      const bad = findUnprintable(text);
+      if (bad.length) warns.push(`印刷できない字があります: ${bad.join(' ')}（PDF では「〓」になるか、省かれます）`);
+      const est = exact ? { ...exact, overflow: exact.lines > exact.maxLines } : estimateLines(text);
+      if (est.overflow) warns.push(`PDF では${exact ? '' : '約'}${est.lines}行になり、${est.maxLines}行を超えた分は印刷されません。改行を減らしてください。`);
+      textWarn.replaceChildren(...warns.flatMap((w, i) => (i ? [h('br'), w] : [w])));
+      const saved = this.state.days.has(date);
+      saveBtn.disabled = left < 0 || (!dirty() && saved);
+      badge.textContent = failed ? '保存できていません' : dirty() ? '未保存' : saved ? '保存済み' : '';
+      badge.className = `badge ${failed ? 'bad' : dirty() ? 'pending' : 'ok'}`;
       // 保存のあとに書き換えたら、「保存しました」を消す（まだ保存していないため）
-      if (dirty && status.textContent?.startsWith('保存しました')) status.textContent = '';
+      if (dirty() && status.textContent?.startsWith('保存しました')) status.textContent = '';
     };
     textarea.addEventListener('input', () => {
-      dirty = true;
+      textDirty = true;
+      exact = null;
       updateSave();
+      schedulePreview();
     });
     updateSave();
-    void drawPreview();
+    void applyFont();
 
     const save = async () => {
       const text = normalizeText(textarea.value);
       if (graphemeCount(text) > MAX_GRAPHEMES) return;
+      const notes: string[] = [];
+      const bad = findUnprintable(text);
+      if (bad.length) notes.push(`次の字は印刷できません（PDF では「〓」になるか、省かれます）: ${bad.join(' ')}`);
+      const est = exact ? { ...exact, overflow: exact.lines > exact.maxLines } : estimateLines(text);
+      if (est.overflow) notes.push(`この文章は PDF で${exact ? '' : '約'}${est.lines}行になり、${est.maxLines}行を超えた分は印刷されません（文字は小さくしません）。`);
+      if (this.state.days.has(date) && !overwriteOk) {
+        notes.push(`${formatJa(date)}にはもう記録があります。上書きします${newPhoto && photo ? '（写真も差し替えます）' : removePhoto ? '（写真を外します）' : ''}。`);
+      }
+      if (notes.length && !confirm(`${notes.join('\n\n')}\n\nこのまま保存しますか？`)) return;
+      overwriteOk = true;
       saveBtn.disabled = true;
       status.textContent = 'Google ドライブに保存しています…';
+      const font = fontSel.value || null;
       try {
         const res = await this.relay!.saveDay({
           date,
           text,
           previous: entry,
           newPhoto: newPhoto
-            ? { blob: newPhoto.blob, width: newPhoto.width, height: newPhoto.height, originalName: newPhoto.name, originalOrientation: newPhoto.orientation }
+            ? { blob: newPhoto.blob, width: newPhoto.width, height: newPhoto.height, originalName: newPhoto.name, originalOrientation: newPhoto.orientation, thumb: newPhoto.thumb }
             : null,
           removePhoto,
-          font: fontSel.value || null,
+          font,
         });
-        savedFontNow = fontSel.value;
-        rememberDayFont(date, fontSel.value || null);
-        if (newPhoto) photo = { blob: newPhoto.blob, bytes: new Uint8Array(await newPhoto.blob.arrayBuffer()), width: newPhoto.width, height: newPhoto.height };
-        else if (removePhoto) photo = null;
+        if (newPhoto) {
+          photo = { blob: newPhoto.blob, bytes: new Uint8Array(await newPhoto.blob.arrayBuffer()), width: newPhoto.width, height: newPhoto.height };
+          const old = this.thumbs.get(date);
+          if (old) URL.revokeObjectURL(old);
+          this.thumbs.set(date, newPhoto.thumb ? URL.createObjectURL(newPhoto.thumb) : null);
+        } else if (removePhoto) {
+          photo = null;
+          this.thumbs.delete(date);
+        }
         this.state.days.set(date, { ...res.info, hasPhoto: !!photo });
         this.dayCache.set(date, { entry: res.entry, photo });
         entry = res.entry;
         removePhoto = false;
         newPhoto = null;
-        dirty = false;
+        photoDirty = textDirty = fontDirty = false;
+        failed = false;
+        try { localStorage.removeItem(draftKey); } catch { /* 無視 */ }
+        rememberDayFont(date, font);
         status.textContent = `保存しました（${new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })}）`;
         updateSave();
       } catch (e) {
-        status.textContent = e instanceof Error ? e.message : String(e);
+        // 入力はそのまま。文章は端末にも残す（画面を閉じても、次に開いた時に戻す）
+        failed = true;
+        try { localStorage.setItem(draftKey, JSON.stringify({ text, font: fontSel.value })); } catch { /* 無視 */ }
+        status.textContent = `保存できませんでした: ${e instanceof Error ? e.message : String(e)}（入力はそのまま残っています。もう一度「保存する」を押してください）`;
         saveBtn.disabled = false;
+        updateSave();
       }
     };
 
@@ -607,8 +751,9 @@ export class App {
                 await this.relay!.deleteDay(date);
                 this.state.days.delete(date);
                 this.dayCache.delete(date);
-                dirty = false;
-                location.hash = '#/';
+                this.thumbs.delete(date);
+                photoDirty = textDirty = fontDirty = false;
+                location.hash = '#/calendar';
               } catch (e) {
                 status.textContent = e instanceof Error ? e.message : String(e);
               }
@@ -618,11 +763,11 @@ export class App {
         )
       : null;
 
-    this.leaveGuard = () => !dirty || confirm('保存していない変更があります。移動しますか？');
+    this.leaveGuard = () => !dirty() || confirm('保存していない変更があります。移動しますか？');
 
     this.mount(
       this.header(formatJa(date), {
-        back: '#/',
+        back: '#/calendar',
         actions: [
           h('a', { class: 'bar-btn', href: `#/day/${addDays(date, -1)}`, 'aria-label': '前の日' }, '‹'),
           h('a', { class: 'bar-btn', href: `#/day/${addDays(date, 1)}`, 'aria-label': '次の日' }, '›'),
@@ -631,6 +776,7 @@ export class App {
       h(
         'main',
         { class: 'page editor' },
+        date === today() ? null : h('p', { class: 'small' }, h('a', { href: `#/day/${today()}` }, '今日の記録へ')),
         preview,
         dpiNote,
         h(
@@ -641,14 +787,138 @@ export class App {
           camera,
           gallery,
         ),
-        h('label', { class: 'field-label', for: 'diary-text' }, '文章'),
+        suggest,
+        h('div', { class: 'text-head' }, h('label', { class: 'field-label', for: 'diary-text' }, '文章'), badge),
         withWhitespaceMarks(textarea),
         counter,
+        textWarn,
         h('div', { class: 'field font-row' }, h('label', { for: 'day-font' }, '文章のフォント'), fontSel),
         textPreview,
         h('div', { class: 'save-row' }, saveBtn),
         status,
+        h('p', { class: 'small muted' }, h('a', { href: '#/calendar' }, 'カレンダー（一覧）へ')),
         del,
+      ),
+    );
+  }
+
+  // ---------- バックアップ（ZIP）と復元 ----------
+
+  private renderBackup() {
+    const status = h('p', { class: 'small', role: 'status' });
+    const out = h('div', {});
+    const exportBtn = h('button', { class: 'btn primary', type: 'button' }, 'ZIPに書き出す') as HTMLButtonElement;
+    exportBtn.addEventListener('click', async () => {
+      exportBtn.disabled = true;
+      out.replaceChildren();
+      try {
+        const dates = [...this.state.days.keys()].sort();
+        if (!dates.length) throw new Error('ドライブに記録がありません。');
+        let done = 0;
+        const days: { date: Ymd; entry: DiaryEntryJson; photo: Uint8Array | null }[] = [];
+        status.textContent = `ドライブから読んでいます… 0/${dates.length}`;
+        await mapLimit(dates, 3, async (d) => {
+          const day = await this.getDay(d);
+          if (day) days.push({ date: d, entry: day.entry, photo: day.photo?.bytes ?? null });
+          status.textContent = `ドライブから読んでいます… ${++done}/${dates.length}`;
+        });
+        const blob = new Blob(makeBackupParts(days) as BlobPart[], { type: 'application/zip' });
+        const url = URL.createObjectURL(blob);
+        status.textContent = '';
+        out.replaceChildren(
+          h('p', {}, `できました: ${days.length}日分（写真${days.filter((d) => d.photo).length}枚）、${(blob.size / 1024 / 1024).toFixed(1)}MB`),
+          h('a', { class: 'btn primary', href: url, download: `photo-diary-backup_${today()}.zip` }, 'ZIPを保存する'),
+        );
+      } catch (e) {
+        status.textContent = e instanceof Error ? e.message : String(e);
+      } finally {
+        exportBtn.disabled = false;
+      }
+    });
+
+    const file = h('input', { type: 'file', id: 'restore-file', accept: '.zip,application/zip' }) as HTMLInputElement;
+    const policy = h('select', { id: 'restore-policy' },
+      h('option', { value: 'skip' }, 'ドライブにすでにある日はとばす'),
+      h('option', { value: 'overwrite' }, 'ドライブにすでにある日も、ZIP の内容で上書きする'),
+    ) as HTMLSelectElement;
+    const restoreInfo = h('div', { role: 'status' });
+    const restoreBtn = h('button', { class: 'btn primary', type: 'button', disabled: true }, 'ドライブに戻す') as HTMLButtonElement;
+    let restoreDays: RestoreDay[] = [];
+    file.addEventListener('change', async () => {
+      restoreDays = [];
+      restoreBtn.disabled = true;
+      restoreInfo.replaceChildren();
+      const f = file.files?.[0];
+      if (!f) return;
+      try {
+        restoreDays = await readBackup(new Uint8Array(await f.arrayBuffer()));
+        const exists = restoreDays.filter((d) => this.state.days.has(d.date)).length;
+        restoreInfo.replaceChildren(h('p', {}, `${restoreDays.length}日分（${restoreDays[0].date} 〜 ${restoreDays[restoreDays.length - 1].date}、写真${restoreDays.filter((d) => d.photo).length}枚）。うち${exists}日は、ドライブにもう記録があります。`));
+        restoreBtn.disabled = false;
+      } catch (e) {
+        restoreInfo.replaceChildren(h('p', { class: 'error' }, e instanceof Error ? e.message : String(e)));
+      }
+    });
+    restoreBtn.addEventListener('click', async () => {
+      const overwrite = policy.value === 'overwrite';
+      const targets = restoreDays.filter((d) => overwrite || !this.state.days.has(d.date));
+      const over = targets.filter((d) => this.state.days.has(d.date)).length;
+      if (!targets.length) { restoreInfo.append(h('p', {}, '戻す日がありません（すべてドライブにあります）。')); return; }
+      if (!confirm(`${targets.length}日分をドライブに戻します${over ? `（うち${over}日は上書きします）` : ''}。よろしいですか？`)) return;
+      restoreBtn.disabled = true;
+      const errors: string[] = [];
+      let done = 0;
+      for (const d of targets) {
+        status.textContent = `ドライブに戻しています… ${done}/${targets.length}`;
+        try {
+          const bytes = d.photo ? await d.photo() : null;
+          const size = bytes ? readJpegSize(bytes) : null;
+          if (bytes && !size) throw new Error('写真を読めません');
+          const blob = bytes ? new Blob([bytes as BlobPart], { type: 'image/jpeg' }) : null;
+          const had = this.state.days.get(d.date);
+          const previous = { createdAt: d.createdAt ?? '', photoMeta: null } as unknown as DiaryEntryJson;
+          const res = await this.relay!.saveDay({
+            date: d.date,
+            text: normalizeText(d.text),
+            previous,
+            newPhoto: blob && size ? { blob, width: size.width, height: size.height, thumb: await makeThumb(blob) } : null,
+            removePhoto: !blob && !!had?.hasPhoto,
+            font: d.font ?? null,
+          });
+          this.state.days.set(d.date, { ...res.info, hasPhoto: !!blob });
+          this.dayCache.delete(d.date);
+          const old = this.thumbs.get(d.date);
+          if (old) URL.revokeObjectURL(old);
+          this.thumbs.delete(d.date);
+        } catch (e) {
+          errors.push(`${d.date}: ${e instanceof Error ? e.message : String(e)}`);
+        }
+        done++;
+      }
+      status.textContent = '';
+      restoreInfo.append(
+        h('p', {}, `${done - errors.length}日分を戻しました。`),
+        errors.length ? h('div', { class: 'error' }, h('p', {}, `${errors.length}日分は戻せませんでした（もう一度「ドライブに戻す」を押すと、やり直せます）:`), h('ul', {}, ...errors.map((x) => h('li', {}, x)))) : '',
+      );
+      restoreBtn.disabled = false;
+    });
+
+    this.mount(
+      this.header('バックアップと復元', { back: '#/calendar' }),
+      h(
+        'main',
+        { class: 'page backup' },
+        h('h2', {}, 'ZIPに書き出す'),
+        h('p', { class: 'small' }, `ドライブにある全部の記録（${this.state.days.size}日分）の文章と写真を、1つの ZIP ファイルにします。中身は日ごとの JSON（文章）と JPEG（写真）です。`),
+        exportBtn,
+        out,
+        h('h2', {}, 'ZIPから戻す'),
+        h('p', { class: 'small' }, 'このアプリで書き出した ZIP を選ぶと、中の記録を Google ドライブに保存し直します。'),
+        h('div', { class: 'field' }, h('label', { for: 'restore-file' }, 'バックアップの ZIP'), file),
+        h('div', { class: 'field' }, h('label', { for: 'restore-policy' }, 'すでにある日'), policy),
+        restoreInfo,
+        restoreBtn,
+        status,
       ),
     );
   }
@@ -695,6 +965,7 @@ export class App {
       bodyFontId = bodyFontSelect.value;
       try { localStorage.setItem(BODY_FONT_STORE, bodyFontId); } catch { /* 無視 */ }
       void applyBodyFont();
+      invalidate();
     });
     const applyFont = async () => {
       const def = TITLE_FONTS.find((f) => f.id === fontId)!;
@@ -722,7 +993,22 @@ export class App {
     const summary = h('p', { class: 'summary', role: 'status' });
     const progress = h('p', { class: 'small', role: 'status' });
     const result = h('div', { class: 'result' });
-    const go = h('button', { class: 'btn primary', onclick: () => run() }, 'PDFを作る') as HTMLButtonElement;
+    const go = h('button', { class: 'btn primary', onclick: () => run(false) }, 'PDFを作る') as HTMLButtonElement;
+    const checkBtn = h('button', { class: 'btn', type: 'button', onclick: () => void runCheck() }, 'チェックとプレビュー') as HTMLButtonElement;
+    const monthly = h('input', { type: 'checkbox', id: 'monthly' }) as HTMLInputElement;
+    const volBox = h('div', { class: 'volumes' });
+    const checkBox = h('div', { class: 'checks', 'aria-live': 'polite' });
+    const previewBox = h('div', { class: 'body-preview' });
+    /** チェックした時の設定（変わったらチェックし直す） */
+    let checked: { key: string; check: BookCheck; entries: PrintEntry[] } | null = null;
+    const settingsKey = () => JSON.stringify([from.value, to.value, binding.value, covers.checked, folio.checked, bodyFontId, fontId, choice.front, choice.back, title.value]);
+    const invalidate = () => {
+      if (checked && checked.key !== settingsKey()) {
+        checked = null;
+        checkBox.replaceChildren();
+        previewBox.replaceChildren();
+      }
+    };
 
     const selected = () => dates.filter((d) => d >= from.value && d <= to.value);
     const update = () => {
@@ -736,13 +1022,33 @@ export class App {
         summary.textContent = `${n}日分 → 全${plan.totalPages}ページ（${covers.checked ? '表紙・裏表紙＋' : ''}本文${plan.bodyPages}ページ${plan.blankPages ? `、うち白紙${plan.blankPages}ページ` : ''}）`;
         summary.classList.remove('error');
         go.disabled = false;
+        volBox.replaceChildren();
       } catch (e) {
         summary.textContent = e instanceof PageCountError ? e.message : String(e);
         summary.classList.add('error');
         go.disabled = true;
+        const max = b === 'saddle' ? 48 : 500;
+        volBox.replaceChildren();
+        if (n > max) {
+          const vols = splitVolumes(selected(), b, covers.checked);
+          volBox.append(
+            h('p', {}, `${vols.length}冊に分けて作ることをおすすめします（月の途中で切らないように分けています）:`),
+            h('ol', {}, ...vols.map((v, i) =>
+              h('li', {},
+                `${formatJaShort(v.from)} 〜 ${formatJaShort(v.to)}（${v.days}日）`,
+                h('button', {
+                  class: 'btn small', type: 'button',
+                  onclick: () => { from.value = v.from; to.value = v.to; update(); renderPicker(); },
+                }, `${i + 1}冊目の期間にする`),
+              ),
+            )),
+          );
+        }
       }
+      invalidate();
     };
-    [from, to, binding, covers].forEach((el) => el.addEventListener('change', update));
+    [from, to, binding, covers, folio].forEach((el) => el.addEventListener('change', update));
+    title.addEventListener('input', invalidate);
     title.addEventListener('input', () => renderPicker());
 
     // 表紙・裏表紙の選択（480px の版を並べる。PDF を作る時だけ高解像度版を読む）
@@ -765,6 +1071,7 @@ export class App {
                   choice[kind] = k;
                   saveCoverChoice(choice);
                   renderPicker();
+                  invalidate();
                 },
               },
               h('img', { src: thumbUrl(COVER_ARTS[k]), alt: '', loading: 'lazy' }),
@@ -791,58 +1098,68 @@ export class App {
     update();
     void applyFont();
 
-    const run = async () => {
-      go.disabled = true;
-      result.replaceChildren();
-      try {
-        const days = selected();
-        const entries: PrintEntry[] = [];
-        let done = 0;
-        progress.textContent = `日記を読み込んでいます… 0/${days.length}`;
-        // 1日ずつ中継から読む（同時に3つまで。読んだ日は覚えておく）
-        await mapLimit(days, 3, async (d) => {
-          const day = await this.getDay(d);
-          if (day) {
-            const p = day.photo;
-            entries.push({ date: d, text: day.entry.text, photo: p && p.width && p.height ? { jpeg: p.bytes, width: p.width, height: p.height } : undefined, font: day.entry.font });
-          }
-          progress.textContent = `日記を読み込んでいます… ${++done}/${days.length}`;
-        });
-        progress.textContent = 'フォントを読み込んでいます…';
-        const set = { ...choice };
-        const fetchBytes = async (url: string) => {
-          const r = await fetch(url);
-          if (!r.ok) throw new Error(`${url} を読み込めませんでした`);
-          return new Uint8Array(await r.arrayBuffer());
-        };
-        const fontDef = TITLE_FONTS.find((f) => f.id === fontId)!;
-        const bodyDef = BODY_FONTS.find((f) => f.id === bodyFontId)!;
-        const bodyExtra = bodyDef.legacy?.extra;
-        const [bodyFontBytes, bodyExtraBytes, titleFontBytes, fontBytes, subsetWasm, frontJpeg, backJpeg] = await Promise.all([
-          this.loadTitleFont(bodyDef),
-          bodyExtra ? this.loadTitleFont({ id: bodyExtra.id, label: bodyExtra.label, file: bodyExtra.file, note: '' }) : Promise.resolve(null),
-          covers.checked ? this.loadTitleFont(fontDef) : Promise.resolve(null),
-          fetchBytes('./fonts/NotoSansJP-Regular.ttf'),
-          fetchBytes(subsetWasmUrl),
-          covers.checked ? fetchBytes(`./covers/${COVER_ARTS[set.front].file}`) : Promise.resolve(null),
-          covers.checked ? fetchBytes(`./covers/${COVER_ARTS[set.back].file}`) : Promise.resolve(null),
-        ]);
-        // 日ごとのフォント（記録の画面で選んだもの）
-        const dayFonts: NonNullable<BuildOptions['dayFonts']> = {};
-        for (const id of new Set(entries.map((e) => e.font).filter((f): f is string => !!f))) {
-          const def = BODY_FONTS.find((f) => f.id === id);
-          if (!def) continue;
-          const extra = def.legacy?.extra;
-          const extraBytes = extra ? await this.loadTitleFont({ id: extra.id, label: extra.label, file: extra.file, note: '' }) : null;
-          dayFonts[id] = {
-            bytes: await this.loadTitleFont(def),
-            legacy: def.legacy ? { map: def.legacy.map, extra: extra && extraBytes ? { bytes: extraBytes, map: extra.map } : undefined } : null,
-          };
+    const fetchBytes = async (url: string) => {
+      const cached = this.fontCache.get(url);
+      if (cached) return cached;
+      const r = await fetch(url);
+      if (!r.ok) throw new Error(`${url} を読み込めませんでした`);
+      const bytes = new Uint8Array(await r.arrayBuffer());
+      if (!url.includes('/covers/')) this.fontCache.set(url, bytes);
+      return bytes;
+    };
+
+    /** 日記とフォントを読み、PDF を作る材料をそろえる（チェックと書き出しで同じもの） */
+    const loadInputs = async (): Promise<{ entries: PrintEntry[]; opts: Omit<BuildOptions, 'entries'> }> => {
+      const days = selected();
+      const entries: PrintEntry[] = [];
+      let done = 0;
+      progress.textContent = `日記を読み込んでいます… 0/${days.length}`;
+      // 1日ずつ中継から読む（同時に3つまで。読んだ日は覚えておく）
+      await mapLimit(days, 3, async (d) => {
+        const day = await this.getDay(d);
+        if (day) {
+          const p = day.photo;
+          entries.push({
+            date: d,
+            text: day.entry.text,
+            photo: p && p.width && p.height ? { jpeg: p.bytes, width: p.width, height: p.height } : undefined,
+            font: day.entry.font,
+          });
         }
-        const art = (key: string, jpeg: Uint8Array | null) => (jpeg ? coverArt(key, jpeg) : undefined);
-        const { buildDiaryPdf } = await import('./pdf');
-        const { bytes, plan } = await buildDiaryPdf({
-          entries,
+        progress.textContent = `日記を読み込んでいます… ${++done}/${days.length}`;
+      });
+      entries.sort((a, b) => a.date.localeCompare(b.date));
+      progress.textContent = 'フォントを読み込んでいます…';
+      const set = { ...choice };
+      const fontDef = TITLE_FONTS.find((f) => f.id === fontId)!;
+      const bodyDef = BODY_FONTS.find((f) => f.id === bodyFontId)!;
+      const legacyOf = async (def: TitleFontDef) => {
+        if (!def.legacy) return null;
+        const extra = def.legacy.extra;
+        const extraBytes = extra ? await this.loadTitleFont({ id: extra.id, label: extra.label, file: extra.file, note: '' }) : null;
+        return { map: def.legacy.map, extra: extra && extraBytes ? { bytes: extraBytes, map: extra.map } : undefined };
+      };
+      // 日ごとのフォント（記録の画面で選んだもの）
+      const dayFonts: NonNullable<BuildOptions['dayFonts']> = {};
+      for (const id of new Set(entries.map((e) => e.font).filter((f): f is string => !!f))) {
+        const def = BODY_FONTS.find((f) => f.id === id);
+        if (!def) continue;
+        dayFonts[id] = { bytes: await this.loadTitleFont(def), legacy: await legacyOf(def) };
+      }
+      const [bodyFontBytes, bodyLegacy, titleFontBytes, fontBytes, subsetWasm, frontJpeg, backJpeg] = await Promise.all([
+        this.loadTitleFont(bodyDef),
+        legacyOf(bodyDef),
+        covers.checked ? this.loadTitleFont(fontDef) : Promise.resolve(null),
+        fetchBytes('./fonts/NotoSansJP-Regular.ttf'),
+        fetchBytes(subsetWasmUrl),
+        covers.checked ? fetchBytes(`./covers/${COVER_ARTS[set.front].file}`) : Promise.resolve(null),
+        covers.checked ? fetchBytes(`./covers/${COVER_ARTS[set.back].file}`) : Promise.resolve(null),
+      ]);
+      const art = (key: string, jpeg: Uint8Array | null) => (jpeg ? coverArt(key, jpeg) : undefined);
+      progress.textContent = '';
+      return {
+        entries,
+        opts: {
           binding: binding.value as Binding,
           covers: covers.checked,
           title: title.value.trim() || '写真日記',
@@ -852,29 +1169,191 @@ export class App {
           fontBytes,
           titleFontBytes,
           bodyFontBytes,
-          bodyLegacy: bodyDef.legacy
-            ? { map: bodyDef.legacy.map, extra: bodyExtra && bodyExtraBytes ? { bytes: bodyExtraBytes, map: bodyExtra.map } : undefined }
-            : null,
+          bodyLegacy,
           dayFonts,
           subsetWasm,
           coverArt: covers.checked ? { front: art(set.front, frontJpeg), back: art(set.back, backJpeg) } : undefined,
           transformPhoto: brighten.checked ? (b) => brightenJpeg(b, DEFAULT_BRIGHTEN) : undefined,
-          onProgress: (n, total) => (progress.textContent = `ページを作っています… ${n}/${total}`),
-        });
-        const blob = new Blob([bytes as BlobPart], { type: 'application/pdf' });
-        const url = URL.createObjectURL(blob);
-        const name = `photo-diary_${from.value}_${to.value}_${binding.value === 'saddle' ? 'nakatoji' : 'musen'}.pdf`;
+        },
+      };
+    };
+
+    /** 書き出し前のチェック（解像度・あふれ・印刷できない字・印刷面積率）と、本文ページのプレビュー */
+    const runCheck = async (): Promise<{ check: BookCheck; entries: PrintEntry[]; opts: Omit<BuildOptions, 'entries'> } | null> => {
+      checkBtn.disabled = go.disabled = true;
+      try {
+        const { entries, opts } = await loadInputs();
+        progress.textContent = 'チェックしています…';
+        const { checkBook } = await import('./pdf');
+        const check = await checkBook({ ...opts, entries });
+        checked = { key: settingsKey(), check, entries };
         progress.textContent = '';
-        result.replaceChildren(
-          h('p', {}, `できました: 全${plan.totalPages}ページ、${(bytes.length / 1024 / 1024).toFixed(1)}MB`),
-          h('a', { class: 'btn primary', href: url, download: name }, 'PDFを保存する'),
-          h('a', { class: 'btn', href: url, target: '_blank', rel: 'noopener' }, '開いて確かめる'),
-          h('p', { class: 'small muted' }, `製本直送.com では「${BINDING_LABEL[binding.value as Binding]}」「${covers.checked ? '表紙自動コース' : '表紙不要コース'}」「塗り足しあり」を選んで入稿してください。`),
+        renderChecks(check);
+        await renderPreview(check, entries);
+        return { check, entries, opts };
+      } catch (e) {
+        progress.textContent = e instanceof Error ? e.message : String(e);
+        return null;
+      } finally {
+        checkBtn.disabled = false;
+        update();
+      }
+    };
+
+    const issueCount = (c: BookCheck) => c.lowDpi.length + c.overflow.length + c.unprintable.length + (c.areaRatio >= 0.5 ? 1 : 0);
+    const renderChecks = (c: BookCheck) => {
+      const item = (ok: boolean, label: string, detail: string, list: Node[] = []) =>
+        h('li', { class: ok ? 'ok' : 'ng' }, h('span', { class: 'mark', 'aria-hidden': 'true' }, ok ? '✓' : '!'), h('div', {}, h('strong', {}, label), ' ', detail, list.length ? h('ul', {}, ...list) : null));
+      const dayLink = (d: string, text: string) => h('li', {}, h('a', { href: `#/day/${d}` }, formatJa(d)), ` ${text}`);
+      checkBox.replaceChildren(
+        h('h3', {}, '書き出し前のチェック'),
+        h('ul', { class: 'check-list' },
+          item(!c.lowDpi.length, '写真の解像度', c.lowDpi.length ? `300dpi に届かない写真が${c.lowDpi.length}枚あります（印刷するとぼやけるかもしれません）。` : 'すべて300dpi 以上です。',
+            c.lowDpi.map((x) => dayLink(x.date, `約${x.dpi}dpi`))),
+          item(!c.overflow.length, '文章のあふれ', c.overflow.length ? `${c.overflow.length}日分の文章が枠（${maxTextLines()}行）に入りきりません。入りきらない行は印刷されません（文字は小さくしません）。` : 'すべて枠に入ります。',
+            c.overflow.map((x) => dayLink(x.date, `${x.lines}行（${x.lines - x.maxLines}行あふれ）`))),
+          item(!c.unprintable.length, '印刷できない字', c.unprintable.length ? '絵文字など、PDF では「〓」になるか省かれる字があります。' : 'ありません。',
+            c.unprintable.map((x) => dayLink(x.date, x.chars.join(' ')))),
+          item(c.areaRatio < 0.5, '印刷面積率（見積もり）', `全ページ平均で約${Math.round(c.areaRatio * 100)}%（50%未満が条件）。写真・文字・ページ番号の外枠の面積から見積もっています。`),
+          item(true, 'ページ数', `本文${c.plan.bodyPages}ページ（日記${c.plan.diaryPages}ページ${c.plan.blankPages ? `＋白紙${c.plan.blankPages}ページ` : ''}）${c.plan.covers ? '＋表紙・裏表紙' : ''}。記録のない日はとばしています。`),
+        ),
+      );
+    };
+
+    let previewUrls: string[] = [];
+    const renderPreview = async (c: BookCheck, entries: PrintEntry[]) => {
+      previewUrls.forEach((u) => URL.revokeObjectURL(u));
+      previewUrls = [];
+      if (!c.days.length) { previewBox.replaceChildren(); return; }
+      const byDate = new Map(entries.map((e) => [e.date, e]));
+      const { linesSvg } = await import('./svgText');
+      const x = (mmv: number) => `${(mmv / TRIM_W_MM) * 100}%`;
+      const y = (mmv: number) => `${(mmv / TRIM_H_MM) * 100}%`;
+      const PT = 25.4 / 72;
+      const page = async (i: number | null) => {
+        if (i === null || i < 0 || i >= c.days.length) return h('div', { class: 'pv-page blank' });
+        const d = c.days[i];
+        const e = byDate.get(d.date)!;
+        const left = contentLeft(d.bodyPage);
+        const bookFace = await this.outlineFaceFor(bodyFontId);
+        const textFace = await this.outlineFaceFor(e.font && BODY_FONTS.some((f) => f.id === e.font) ? e.font : bodyFontId);
+        const dateText = bookFace.sanitize(formatJa(d.date));
+        const dateW = bookFace.width(dateText, DIARY.dateSize) + 2;
+        let img: Node | null = null;
+        if (e.photo) {
+          const url = URL.createObjectURL(new Blob([e.photo.jpeg as BlobPart], { type: 'image/jpeg' }));
+          previewUrls.push(url);
+          img = h('img', { src: url, alt: '' });
+        }
+        const shown = d.lines.slice(0, d.maxLines);
+        return h('div', { class: 'pv-page', 'aria-label': `本文${d.bodyPage}ページ` },
+          svgBox('pv-date', `left:${x(left)};top:${y(DIARY.dateBaseline - DIARY.dateSize * PT * 1.16)};width:${x(dateW * PT)}`,
+            linesSvg([dateText], bookFace, { width: dateW, height: DIARY.dateSize * 1.45, size: DIARY.dateSize, label: formatJa(d.date) })),
+          h('div', { class: 'pv-photo', style: `left:${x(left)};top:${y(DIARY.photo.y)};width:${x(DIARY.photo.w)};height:${y(DIARY.photo.h)}` }, img),
+          svgBox('pv-text', `left:${x(left)};top:${y(DIARY.text.y)};width:${x(CONTENT_W)};height:${y(DIARY.text.h)}`,
+            linesSvg(shown, textFace, { width: mm(CONTENT_W), height: mm(DIARY.text.h), label: d.text })),
+          folio.checked ? h('div', { class: 'pv-folio', style: `left:${x(left)};width:${x(CONTENT_W)};top:${y(DIARY.folioBaseline - DIARY.folioSize * PT * 0.88)}` }, String(d.bodyPage)) : null,
+          h('div', { class: 'pv-margin', style: `left:${x(left)};top:${y(MARGIN.top)};width:${x(CONTENT_W)};height:${y(TRIM_H_MM - MARGIN.top - MARGIN.bottom)}` }),
         );
+      };
+      const sel = h('select', { id: 'preview-day', 'aria-label': 'プレビューする日' }, ...c.days.map((d, i) => h('option', { value: String(i) }, `${d.bodyPage}ページ: ${formatJa(d.date)}`))) as HTMLSelectElement;
+      const spread = h('div', { class: 'pv-spread' });
+      const over = h('p', { class: 'small warn', role: 'status' });
+      const show = async () => {
+        const i = Number(sel.value);
+        // 左綴じ: 奇数ページが右、偶数ページが左。見開きで並べる
+        const odd = c.days[i].bodyPage % 2 === 1;
+        const [l, r] = odd ? [i - 1, i] : [i, i + 1];
+        spread.replaceChildren(await page(l), await page(r));
+        const ov = [l, r].filter((k) => k >= 0 && k < c.days.length && c.days[k].lines.length > c.days[k].maxLines);
+        over.textContent = ov.length ? ov.map((k) => `${formatJa(c.days[k].date)}: ${c.days[k].lines.length - c.days[k].maxLines}行が枠に入りません（「${c.days[k].lines.slice(c.days[k].maxLines).join('')}」は印刷されません）`).join(' ／ ') : '';
+      };
+      sel.addEventListener('change', () => void show());
+      previewBox.replaceChildren(
+        h('h3', {}, '本文ページのプレビュー'),
+        h('div', { class: 'field' }, sel),
+        spread,
+        over,
+        h('p', { class: 'small muted' }, '点線は余白の内側（ノド18・小口12・天12・地14mm）です。字の形はおおよそで、行の折り返しは PDF と同じです。'),
+      );
+      await show();
+    };
+
+    const run = async (force: boolean) => {
+      go.disabled = true;
+      result.replaceChildren();
+      try {
+        let ready = checked && checked.key === settingsKey() ? null : await runCheck();
+        if (!checked) return;
+        if (!force && issueCount(checked.check)) {
+          result.replaceChildren(
+            h('p', { class: 'warn' }, `チェックで気になる点が${issueCount(checked.check)}件あります（上の一覧）。直す時は、日付を押して記録の画面で直してください。`),
+            h('button', { class: 'btn primary', type: 'button', onclick: () => void run(true) }, 'このまま作る'),
+          );
+          return;
+        }
+        if (!ready) ready = { ...(await loadInputs()), check: checked.check };
+        const { entries, opts } = ready;
+        const { buildDiaryPdf, mergePdfs } = await import('./pdf');
+        const kind = binding.value === 'saddle' ? 'nakatoji' : 'musen';
+        const guide = h('p', { class: 'small muted' }, `製本直送.com では「${BINDING_LABEL[binding.value as Binding]}」「${covers.checked ? '表紙自動コース' : '表紙不要コース'}」「塗り足しあり」を選んで入稿してください。`);
+        const pdfLink = (bytes: Uint8Array, name: string, label: string) => {
+          const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'application/pdf' }));
+          return h('span', { class: 'pdf-links' }, h('a', { class: 'btn primary', href: url, download: name }, label), h('a', { class: 'btn', href: url, target: '_blank', rel: 'noopener' }, '開いて確かめる'));
+        };
+        if (!monthly.checked) {
+          const { bytes, plan } = await buildDiaryPdf({ ...opts, entries, onProgress: (n, total) => (progress.textContent = `ページを作っています… ${n}/${total}`) });
+          progress.textContent = '';
+          result.replaceChildren(
+            h('p', {}, `できました: 全${plan.totalPages}ページ、${(bytes.length / 1024 / 1024).toFixed(1)}MB`),
+            pdfLink(bytes, `photo-diary_${from.value}_${to.value}_${kind}.pdf`, 'PDFを保存する'),
+            guide,
+          );
+          return;
+        }
+        // 月ごとに作る（つなげると1冊の本になる。表紙は最初の月、白紙と裏表紙は最後の月に入る）
+        const months = new Map<string, PrintEntry[]>();
+        for (const e of entries) {
+          const k = e.date.slice(0, 7);
+          if (!months.has(k)) months.set(k, []);
+          months.get(k)!.push(e);
+        }
+        const keys = [...months.keys()];
+        const parts: Uint8Array[] = [];
+        const list = h('ul', { class: 'month-parts' });
+        result.replaceChildren(h('p', {}, `${keys.length}か月分に分けて作ります。`), list);
+        let bodyStart = 1;
+        for (const [index, k] of keys.entries()) {
+          const m = months.get(k)!;
+          progress.textContent = `${k.replace('-', '年')}月分を作っています…（${index + 1}/${keys.length}）`;
+          const { bytes } = await buildDiaryPdf({ ...opts, entries: m, part: { index, count: keys.length, bodyStart, totalDiary: entries.length } });
+          bodyStart += m.length;
+          parts.push(bytes);
+          list.append(h('li', {}, `${k.replace('-', '年')}月（${m.length}日、${(bytes.length / 1024 / 1024).toFixed(1)}MB） `, pdfLink(bytes, `photo-diary_${k}_${kind}.pdf`, '保存')));
+        }
+        progress.textContent = '';
+        const mergeBtn = h('button', { class: 'btn primary', type: 'button' }, '1つのPDFにまとめる') as HTMLButtonElement;
+        const mergeOut = h('div', {});
+        mergeBtn.addEventListener('click', async () => {
+          mergeBtn.disabled = true;
+          progress.textContent = '1つにまとめています…';
+          try {
+            const merged = await mergePdfs(parts, opts.title);
+            progress.textContent = '';
+            mergeOut.replaceChildren(
+              h('p', {}, `まとめました: 全${checked!.check.plan.totalPages}ページ、${(merged.length / 1024 / 1024).toFixed(1)}MB`),
+              pdfLink(merged, `photo-diary_${from.value}_${to.value}_${kind}.pdf`, 'まとめたPDFを保存する'),
+            );
+          } catch (e) {
+            progress.textContent = e instanceof Error ? e.message : String(e);
+            mergeBtn.disabled = false;
+          }
+        });
+        result.append(h('p', { class: 'small muted' }, '月ごとの PDF は、順につなげると1冊の本になります（表紙は最初の月、白紙と裏表紙は最後の月）。入稿には、まとめた PDF を使ってください。'), mergeBtn, mergeOut, guide);
       } catch (e) {
         progress.textContent = e instanceof Error ? e.message : String(e);
       } finally {
-        go.disabled = false;
+        update();
       }
     };
 
@@ -884,11 +1363,11 @@ export class App {
       h('div', { class: 'field check' }, el, h('label', { for: el.id }, label), note ? h('p', { class: 'small muted' }, note) : null);
 
     this.mount(
-      this.header('PDFを書き出す', { back: '#/' }),
+      this.header('PDFを書き出す', { back: '#/calendar' }),
       h(
         'main',
         { class: 'page export' },
-        h('p', { class: 'small muted' }, 'A5（148×210mm）、塗り足し3mm込み、1日1ページ。製本直送.com に入稿できる形で書き出します。'),
+        h('p', { class: 'small muted' }, 'A5（148×210mm）、塗り足し3mm込み（入稿は「塗り足しあり」）、1日1ページ。記録のない日はとばします。製本直送.com に入稿できる形で書き出します。'),
         h('div', { class: 'two' }, row('はじめの日', from), row('おわりの日', to)),
         row('タイトル（表紙）', title),
         row('表紙の文字のフォント', fontSelect),
@@ -901,9 +1380,13 @@ export class App {
         coverBox,
         check(folio, 'ページ番号を入れる'),
         check(brighten, '写真を少し明るくする', '印刷はモニターより暗めに仕上がる傾向があります（RGB で入稿するため）。'),
+        check(monthly, '月ごとに分けて作る', '1か月ずつ PDF を作り、あとで1つの PDF にまとめます。日数が多い時に、書き出しの途中で止まりにくくなります。'),
         summary,
-        go,
+        volBox,
+        h('div', { class: 'export-actions' }, checkBtn, go),
         progress,
+        checkBox,
+        previewBox,
         result,
       ),
     );
@@ -934,6 +1417,13 @@ async function mapLimit<T>(items: T[], limit: number, fn: (t: T) => Promise<void
   await Promise.all(workers);
 }
 
+
+/** SVG のマークアップを入れた div */
+function svgBox(cls: string, style: string, svg: string): HTMLElement {
+  const el = h('div', { class: cls, style });
+  el.innerHTML = svg;
+  return el;
+}
 
 /** 表紙・裏表紙のおおよそのプレビュー（素材の上の枠に文字を重ねる）。 */
 function coverPreview(spec: CoverArtSpec, title: string | null, period: string, label: string) {

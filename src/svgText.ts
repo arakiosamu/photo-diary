@@ -1,6 +1,7 @@
 import { fallbackFit, type OutlineFont, type OutlineGlyph } from './textface';
-import { DIARY, FONT_ASCENT } from './layout';
-import { sanitizeForFont } from './text';
+import { wrapText } from './wrap';
+import { CONTENT_W, DIARY, FONT_ASCENT, maxTextLines, mm } from './layout';
+import { normalizeText, sanitizeForFont } from './text';
 
 /**
  * 画面で、その日の文章を PDF と同じ描き方で見せる（SVG）。
@@ -67,6 +68,14 @@ export function glyphPath(g: OutlineGlyph): string {
     }
   }
   return out.join('');
+}
+
+/** PDF の本文と同じ折り返し（src/pdf.ts の layoutText と同じ条件）。画面のプレビューの折り返しとは別で、あふれの確かめに使う */
+export function wrapLikePdf(text: string, face: OutlineFace): { lines: string[]; maxLines: number } {
+  const size = DIARY.textSize;
+  const lines = wrapText(face.sanitize(normalizeText(text)), mm(CONTENT_W), (s) => face.width(s, size), { hang: false });
+  while (lines.length && lines[lines.length - 1] === '') lines.pop();
+  return { lines, maxLines: maxTextLines() };
 }
 
 /**

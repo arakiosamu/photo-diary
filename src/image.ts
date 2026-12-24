@@ -1,4 +1,4 @@
-import { readJpegOrientation, orientationTransform, swapsDimensions } from './exif';
+import { readJpegDateTaken, readJpegOrientation, orientationTransform, swapsDimensions } from './exif';
 import { MAX_LONG_EDGE } from './layout';
 import { applyLut, brightenLut } from './color';
 
@@ -10,7 +10,14 @@ export interface ProcessedPhoto {
   orientation: number;
   sourceWidth: number;
   sourceHeight: number;
+  /** カレンダー用の小さな写真（長辺 THUMB_EDGE px） */
+  thumb: Blob | null;
+  /** EXIF の撮影日（YYYY-MM-DD）。なければ null */
+  dateTaken: string | null;
 }
+
+/** カレンダー用の小さな写真の長辺 */
+export const THUMB_EDGE = 200;
 
 /** 縮小後の大きさ（長辺を maxEdge に。拡大はしない）。 */
 export function targetSize(w: number, h: number, maxEdge = MAX_LONG_EDGE): { width: number; height: number } {
@@ -59,13 +66,41 @@ function toJpeg(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {
   );
 }
 
+/** canvas からカレンダー用の小さな JPEG を作る。 */
+async function thumbFrom(source: CanvasImageSource, w: number, h: number): Promise<Blob | null> {
+  try {
+    const t = targetSize(w, h, THUMB_EDGE);
+    const c = makeCanvas(t.width, t.height);
+    const ctx = c.getContext('2d')!;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(source, 0, 0, t.width, t.height);
+    return await toJpeg(c, 0.8);
+  } catch {
+    return null;
+  }
+}
+
+/** JPEG（保存済みの写真）からカレンダー用の小さな JPEG を作る。 */
+export async function makeThumb(jpeg: Blob): Promise<Blob | null> {
+  try {
+    const bmp = await createImageBitmap(jpeg);
+    const b = await thumbFrom(bmp, bmp.width, bmp.height);
+    bmp.close();
+    return b;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * 選んだ写真を、向きを直して縮小した JPEG にする。
+ * canvas で描き直すので、EXIF（位置情報・撮影日・機種など）は新しい JPEG に入らない。
  * 長辺 2400px（写真枠 118x118mm で 500dpi 以上）を上限に、元が小さければそのまま。
  */
 export async function processPhoto(file: Blob): Promise<ProcessedPhoto> {
   const head = new Uint8Array(await file.slice(0, 256 * 1024).arrayBuffer());
   const orientation = readJpegOrientation(head);
+  const dateTaken = readJpegDateTaken(head);
   const img = await decode(file, orientation);
   const { width, height } = targetSize(img.width, img.height);
   const canvas = makeCanvas(width, height);
@@ -86,7 +121,8 @@ export async function processPhoto(file: Blob): Promise<ProcessedPhoto> {
   }
   if ('close' in img.source && typeof (img.source as ImageBitmap).close === 'function') (img.source as ImageBitmap).close();
   const blob = await toJpeg(canvas, 0.9);
-  return { blob, width, height, orientation, sourceWidth: img.width, sourceHeight: img.height };
+  const thumb = await thumbFrom(canvas, width, height);
+  return { blob, width, height, orientation, sourceWidth: img.width, sourceHeight: img.height, thumb, dateTaken };
 }
 
 /** PDF 書き出し用: 写真を明るく補正した JPEG を返す。 */

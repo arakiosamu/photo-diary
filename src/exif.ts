@@ -85,3 +85,67 @@ export function readJpegSize(bytes: Uint8Array): { width: number; height: number
   }
   return null;
 }
+
+/**
+ * JPEG の EXIF から撮影日（DateTimeOriginal、なければ DateTime）を YYYY-MM-DD で読む。見つからなければ null。
+ */
+export function readJpegDateTaken(bytes: Uint8Array): string | null {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.byteLength < 4 || view.getUint16(0) !== 0xffd8) return null;
+  let offset = 2;
+  while (offset + 4 <= view.byteLength) {
+    const marker = view.getUint16(offset);
+    if ((marker & 0xff00) !== 0xff00) return null;
+    const size = view.getUint16(offset + 2);
+    if (marker === 0xffe1 && offset + 10 <= view.byteLength && view.getUint32(offset + 4) === 0x45786966 && view.getUint16(offset + 8) === 0) {
+      return readTiffDate(view, offset + 10, Math.min(view.byteLength, offset + 2 + size));
+    }
+    if (marker === 0xffda) break;
+    offset += 2 + size;
+  }
+  return null;
+}
+
+function readTiffDate(view: DataView, tiff: number, end: number): string | null {
+  if (tiff + 8 > end) return null;
+  const order = view.getUint16(tiff);
+  const little = order === 0x4949;
+  if (!little && order !== 0x4d4d) return null;
+  const tags = (ifdOffset: number): Map<number, number> => {
+    const m = new Map<number, number>();
+    const ifd = tiff + ifdOffset;
+    if (ifd + 2 > end) return m;
+    const count = view.getUint16(ifd, little);
+    for (let i = 0; i < count; i++) {
+      const e = ifd + 2 + i * 12;
+      if (e + 12 > end) break;
+      m.set(view.getUint16(e, little), e);
+    }
+    return m;
+  };
+  const ascii = (e: number): string | null => {
+    const n = view.getUint32(e + 4, little);
+    const at = n <= 4 ? e + 8 : tiff + view.getUint32(e + 8, little);
+    if (at + Math.min(n, 19) > end) return null;
+    let s = '';
+    for (let i = 0; i < Math.min(n, 19); i++) s += String.fromCharCode(view.getUint8(at + i));
+    return s;
+  };
+  const toYmd = (s: string | null) => {
+    const m = s && /^(\d{4}):(\d{2}):(\d{2})/.exec(s);
+    if (!m || m[1] === '0000') return null;
+    return `${m[1]}-${m[2]}-${m[3]}`;
+  };
+  const ifd0 = tags(view.getUint32(tiff + 4, little));
+  const exifPtr = ifd0.get(0x8769);
+  if (exifPtr !== undefined) {
+    const exif = tags(view.getUint32(exifPtr + 8, little));
+    for (const tag of [0x9003, 0x9004]) {
+      const e = exif.get(tag);
+      const d = e !== undefined ? toYmd(ascii(e)) : null;
+      if (d) return d;
+    }
+  }
+  const dt = ifd0.get(0x0132);
+  return dt !== undefined ? toYmd(ascii(dt)) : null;
+}

@@ -1,0 +1,71 @@
+/**
+ * 366日分の書き出しの実測（時間・ファイルサイズ・メモリ）。
+ *   npx tsx --expose-gc scripts/bench-366.ts [one|monthly|both]
+ * 写真は1枚およそ 1MB（noise 40）。写真なしの日を7日に1日混ぜる（sampleEntries と同じ並び）。
+ * one: まとめて1回で作る。monthly: 月ごとに作って最後に1つにまとめる。
+ * 結果は artifacts/bench-366.json に書き、PDF は artifacts/bench-366-*.pdf に置く（check_pdf で確かめる）。
+ */
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { buildDiaryPdf, mergePdfs } from '../src/pdf';
+import { sampleEntries } from './sample-data';
+import type { PrintEntry } from '../src/types';
+
+const mode = process.argv[2] ?? 'both';
+const font = new Uint8Array(readFileSync('public/fonts/NotoSansJP-Regular.ttf'));
+const subsetWasm = new Uint8Array(readFileSync('node_modules/harfbuzzjs/dist/harfbuzz-subset.wasm'));
+mkdirSync('artifacts', { recursive: true });
+
+let peak = 0;
+const sample = () => { peak = Math.max(peak, process.memoryUsage().rss); };
+const timer = setInterval(sample, 50);
+const mb = (n: number) => Math.round(n / 1024 / 1024);
+
+console.log('見本の写真を作っています…');
+const t0 = Date.now();
+const entries = sampleEntries(366, { noise: 40, start: '2028-01-01' });
+const photoBytes = entries.reduce((a, e) => a + (e.photo?.jpeg.length ?? 0), 0);
+console.log(`366日（写真${entries.filter((e) => e.photo).length}枚、写真の合計 ${mb(photoBytes)}MB 相当。同じ画像を使い回すので実メモリはもっと少ない）: ${((Date.now() - t0) / 1000).toFixed(1)}秒`);
+
+const base = { binding: 'perfect' as const, covers: true, title: '写真日記 2028', from: '2028-01-01', to: '2028-12-31', folio: true, fontBytes: font, subsetWasm };
+const results: Record<string, unknown> = { days: 366, photos: entries.filter((e) => e.photo).length, photoMB: mb(photoBytes), node: process.version };
+
+async function run(name: string, fn: () => Promise<Uint8Array>) {
+  (globalThis as any).gc?.();
+  sample();
+  const before = process.memoryUsage().rss;
+  peak = before;
+  const t = Date.now();
+  const bytes = await fn();
+  const sec = (Date.now() - t) / 1000;
+  sample();
+  const path = `artifacts/bench-366-${name}.pdf`;
+  writeFileSync(path, bytes);
+  const r = { seconds: Math.round(sec * 10) / 10, sizeMB: mb(bytes.length), peakRssMB: mb(peak), startRssMB: mb(before), path };
+  console.log(name, r);
+  results[name] = r;
+}
+
+if (mode === 'one' || mode === 'both') {
+  await run('one', async () => (await buildDiaryPdf({ ...base, entries })).bytes);
+}
+if (mode === 'monthly' || mode === 'both') {
+  await run('monthly', async () => {
+    const months = new Map<string, PrintEntry[]>();
+    for (const e of entries) {
+      const k = e.date.slice(0, 7);
+      if (!months.has(k)) months.set(k, []);
+      months.get(k)!.push(e);
+    }
+    const parts: Uint8Array[] = [];
+    let bodyStart = 1;
+    const keys = [...months.keys()];
+    for (const [index, k] of keys.entries()) {
+      const m = months.get(k)!;
+      parts.push((await buildDiaryPdf({ ...base, entries: m, part: { index, count: keys.length, bodyStart, totalDiary: entries.length } })).bytes);
+      bodyStart += m.length;
+    }
+    return mergePdfs(parts, base.title);
+  });
+}
+clearInterval(timer);
+writeFileSync('artifacts/bench-366.json', JSON.stringify(results, null, 2));

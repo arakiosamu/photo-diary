@@ -83,3 +83,4 @@ describe('古い Mac のかなフォントの対応表', () => {
     for (const f of BODY_FONTS) if (f.legacy?.extra) expect(() => readFileSync(`public/fonts/extra/${f.legacy!.extra!.file}`)).not.toThrow();
   });
 });
+
