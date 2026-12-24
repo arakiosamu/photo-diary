@@ -161,13 +161,13 @@ describe('解像度とレイアウト', () => {
   });
 });
 
-describe('設定（クライアント ID）', () => {
-  it('config.json を優先し、なければ null', async () => {
-    const ok = async () => new Response(JSON.stringify({ googleClientId: ' abc.apps.googleusercontent.com ' }));
-    expect((await loadConfig(ok as typeof fetch)).googleClientId).toBe('abc.apps.googleusercontent.com');
+describe('config.json', () => {
+  it('フォントの置き場所を読み、なくても動く', async () => {
+    const ok = async () => new Response(JSON.stringify({ fontBaseUrl: '/f/', titleFonts: { asago: 'https://example.com/a.otf' } }));
+    expect(await loadConfig(ok as typeof fetch)).toEqual({ fontBaseUrl: '/f/', titleFonts: { asago: 'https://example.com/a.otf' } });
     const missing = async () => new Response('not found', { status: 404 });
-    expect((await loadConfig(missing as typeof fetch)).googleClientId).toBeNull();
+    expect(await loadConfig(missing as typeof fetch)).toEqual({ fontBaseUrl: undefined, titleFonts: undefined });
     const broken = async () => { throw new Error('offline'); };
-    expect((await loadConfig(broken as typeof fetch)).googleClientId).toBeNull();
+    expect(await loadConfig(broken as typeof fetch)).toEqual({ fontBaseUrl: undefined, titleFonts: undefined });
   });
 });

@@ -1,19 +1,19 @@
 import { test, expect } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import { PDFDocument } from 'pdf-lib';
-import { FakeDrive } from '../tests/fakeDrive';
-import { DriveClient } from '../src/drive';
+import { GasSandbox } from '../tests/gasSandbox';
+import { RelayClient } from '../src/relay';
 import { sampleEntries } from '../scripts/sample-data';
-import { setupMocks, jpegWithExif, decodeJpeg } from './helpers';
+import { setupMocks, jpegWithExif, decodeJpeg, RELAY_URL } from './helpers';
 
 const SHOTS = 'artifacts/screenshots';
 mkdirSync(SHOTS, { recursive: true });
 
-/** Drive に見本の日記を入れておく（アプリと同じ DriveClient で書き込む） */
-async function seed(fake: FakeDrive) {
-  const drive = new DriveClient(async () => fake.validToken, fake.fetch);
+/** ドライブに見本の日記を入れておく（アプリと同じ RelayClient で、中継を通して書き込む） */
+async function seed(gas: GasSandbox) {
+  const relay = new RelayClient({ url: RELAY_URL, token: gas.token }, gas.fetch);
   for (const e of sampleEntries()) {
-    await drive.saveEntry({
+    await relay.saveDay({
       date: e.date,
       text: e.text,
       newPhoto: e.photo ? { blob: new Blob([e.photo.jpeg as BlobPart], { type: 'image/jpeg' }), width: e.photo.width, height: e.photo.height } : null,
@@ -21,24 +21,30 @@ async function seed(fake: FakeDrive) {
   }
 }
 
+const readJson = (gas: GasSandbox, name: string) => JSON.parse(new TextDecoder().decode(gas.file(name)!.bytes));
+
 test.beforeEach(async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-23T09:00:00+09:00'));
 });
 
-test('ログインして写真と文章を保存し、開き直して編集できる', async ({ page }) => {
-  const fake = new FakeDrive();
-  await setupMocks(page, fake);
+test('初回に中継の URL と合言葉を入れ、写真と文章を保存し、開き直して編集できる', async ({ page }) => {
+  const gas = new GasSandbox();
+  await setupMocks(page, gas, { withSettings: false });
   await page.goto('./');
   await expect(page.getByRole('heading', { name: '写真日記' })).toBeVisible();
-  await page.screenshot({ path: `${SHOTS}/01-login.png` });
-  await page.getByRole('button', { name: 'Google でログイン' }).click();
-  await expect(page.getByText('2026年12月')).toBeVisible();
-  // GIS には設定のクライアント ID と drive.file スコープが渡る
-  expect(await page.evaluate(() => (window as any).__gisConfig)).toEqual({
-    client_id: 'test-client.apps.googleusercontent.com',
-    scope: 'https://www.googleapis.com/auth/drive.file',
-  });
-  expect(fake.byName('写真日記')).toHaveLength(1);
+  await page.screenshot({ path: `${SHOTS}/01-settings.png` });
+
+  // 合言葉が違うと、そう表示する（保存しない）
+  await page.getByLabel('中継の URL').fill(RELAY_URL);
+  await page.getByLabel('合言葉').fill('まちがい');
+  await page.getByRole('button', { name: '確かめて保存' }).click();
+  await expect(page.getByText('合言葉が違います')).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('photo-diary.relay'))).toBeNull();
+
+  await page.getByLabel('合言葉').fill(gas.token);
+  await page.getByRole('button', { name: '確かめて保存' }).click();
+  await expect(page.getByRole('heading', { name: '2026年12月' })).toBeVisible();
+  expect(JSON.parse((await page.evaluate(() => localStorage.getItem('photo-diary.relay')))!)).toEqual({ url: RELAY_URL, token: gas.token });
 
   await page.getByRole('link', { name: '今日を書く' }).click();
   await expect(page.getByRole('heading', { name: '2026年12月23日（水）' })).toBeVisible();
@@ -53,38 +59,56 @@ test('ログインして写真と文章を保存し、開き直して編集で�
   await page.getByRole('button', { name: '保存する' }).click();
   await expect(page.getByText(/保存しました/)).toBeVisible();
 
-  const [json] = fake.byName('2026-12-23.json');
-  const [photo] = fake.byName('2026-12-23.jpg');
-  const entry = JSON.parse(new TextDecoder().decode(json.content));
-  expect(entry).toMatchObject({ date: '2026-12-23', text: '冬至の次の日。🍊 ゆず湯の残りでみかんを温めた。', photo: { width: 1600, height: 2400, originalOrientation: 6 } });
-  const img = decodeJpeg(photo.content);
+  expect(gas.folders).toEqual(['写真日記']);
+  const entry = readJson(gas, '2026-12-23.json');
+  expect(entry).toMatchObject({ date: '2026-12-23', text: '冬至の次の日。🍊 ゆず湯の残りでみかんを温めた。', photoMeta: { width: 1600, height: 2400, originalOrientation: 6 } });
+  const img = decodeJpeg(gas.file('2026-12-23.jpg')!.bytes);
   expect([img.width, img.height]).toEqual([1600, 2400]);
   // 向きの確認: 元の左上（赤）は、時計回りに90度回すと右上に来る
   const px = (x: number, y: number) => Array.from(img.data.slice((y * img.width + x) * 4, (y * img.width + x) * 4 + 3));
   expect(px(img.width - 50, 50)[0]).toBeGreaterThan(180);
   expect(px(50, 50)[0]).toBeLessThan(100);
 
-  // 開き直して編集（再読み込みしてもログインは保たれる）
+  // 開き直して編集（再読み込みしても設定は保たれる。一覧に文章の先頭が出る）
   await page.goto('./#/');
   await page.reload();
   await expect(page.getByRole('heading', { name: '2026年12月' })).toBeVisible();
+  await expect(page.locator('.entry-text').first()).toHaveText('冬至の次の日。🍊 ゆず湯の残りでみかんを温めた。');
   await page.getByRole('link', { name: /2026年12月23日（水）（記録あり）/ }).click();
   await expect(page.locator('#diary-text')).toHaveValue('冬至の次の日。🍊 ゆず湯の残りでみかんを温めた。');
   await expect(page.locator('.photo-box img')).toBeVisible();
+  const photoBefore = gas.file('2026-12-23.jpg');
   await page.locator('#diary-text').fill('書き直した。');
   await page.getByRole('button', { name: '保存する' }).click();
   await expect(page.getByText(/保存しました/)).toBeVisible();
-  expect(fake.byName('2026-12-23.json')).toHaveLength(1);
-  expect(fake.byName('2026-12-23.json')[0].id).toBe(json.id);
-  expect(fake.byName('2026-12-23.jpg')[0].id).toBe(photo.id);
-  expect(JSON.parse(new TextDecoder().decode(fake.byName('2026-12-23.json')[0].content)).text).toBe('書き直した。');
+  // 文章だけ直した時は写真を送らない（ドライブの写真はそのまま）
+  expect(gas.file('2026-12-23.jpg')).toBe(photoBefore);
+  expect(gas.files.filter((f) => f.name === '2026-12-23.json')).toHaveLength(1);
+  expect(readJson(gas, '2026-12-23.json')).toMatchObject({ text: '書き直した。', photoMeta: { width: 1600, height: 2400 } });
+  expect(gas.calls.filter((c) => c.action === 'save')).toHaveLength(2);
+
+  // 設定はあとから変えられる
+  await page.goto('./#/settings');
+  await expect(page.getByLabel('中継の URL')).toHaveValue(RELAY_URL);
+  await page.screenshot({ path: `${SHOTS}/09-settings-later.png` });
+});
+
+test('中継が古い版なら、デプロイし直すよう表示する', async ({ page }) => {
+  const gas = new GasSandbox();
+  await setupMocks(page, gas);
+  // 版 1 の中継のふり（ping の返事だけ差し替える）
+  await page.route((u) => u.href.startsWith(RELAY_URL), (r) =>
+    r.fulfill({ status: 200, headers: { 'Access-Control-Allow-Origin': '*' }, contentType: 'application/json', body: JSON.stringify({ ok: true, version: 1 }) }));
+  await page.goto('./');
+  await expect(page.getByRole('alert')).toContainText('古い版');
+  await expect(page.getByRole('alert')).toContainText('デプロイし直して');
+  await expect(page.getByRole('link', { name: '中継の設定を変える' })).toBeVisible();
 });
 
 test('200字を超えると保存できない', async ({ page }) => {
-  const fake = new FakeDrive();
-  await setupMocks(page, fake);
+  const gas = new GasSandbox();
+  await setupMocks(page, gas);
   await page.goto('./#/day/2026-12-20');
-  await page.getByRole('button', { name: 'Google でログイン' }).click();
   await page.locator('#diary-text').fill('あ'.repeat(199) + '👨‍👩‍👧');
   await expect(page.locator('#counter')).toHaveText('残り 0 字');
   await expect(page.getByRole('button', { name: '保存する' })).toBeEnabled();
@@ -94,11 +118,10 @@ test('200字を超えると保存できない', async ({ page }) => {
 });
 
 test('一覧・記録・書き出しの画面写真と、PDF の書き出し', async ({ page }) => {
-  const fake = new FakeDrive();
-  await seed(fake);
-  await setupMocks(page, fake);
+  const gas = new GasSandbox();
+  await seed(gas);
+  const stats = await setupMocks(page, gas);
   await page.goto('./');
-  await page.getByRole('button', { name: 'Google でログイン' }).click();
   await expect(page.locator('.entry-list li')).toHaveCount(7);
   await page.screenshot({ path: `${SHOTS}/02-calendar.png`, fullPage: true });
 
@@ -139,6 +162,8 @@ test('一覧・記録・書き出しの画面写真と、PDF の書き出し', a
   expect(fontRequests.some((u) => u.includes('asago'))).toBe(false);
   await page.screenshot({ path: `${SHOTS}/07-export-fonts.png`, fullPage: true });
 
+  const callsBefore = gas.calls.length;
+  stats.maxInFlight = 0;
   await page.getByRole('button', { name: 'PDFを作る' }).click();
   const link = page.getByRole('link', { name: 'PDFを保存する' });
   await expect(link).toBeVisible({ timeout: 90_000 });
@@ -150,6 +175,12 @@ test('一覧・記録・書き出しの画面写真と、PDF の書き出し', a
   copyFileSync(file, 'artifacts/browser-export.pdf');
   const doc = await PDFDocument.load(readFileSync(file));
   expect(doc.getPageCount()).toBe(22);
+  // 期間の日を1日ずつ get する（同じ日は1回だけ、同時に3つまで）
+  const gets = gas.calls.slice(callsBefore).filter((c) => c.action === 'get').map((c) => c.date);
+  expect(new Set(gets).size).toBe(7);
+  expect(gets).toHaveLength(7);
+  expect(stats.maxInFlight).toBeLessThanOrEqual(3);
+  expect(stats.maxInFlight).toBeGreaterThan(1);
 });
 
 test('古い Mac のかなフォント（SAKURA）を本文に選ぶと、かなを置き換えて見せ、PDF も作れる', async ({ page }) => {

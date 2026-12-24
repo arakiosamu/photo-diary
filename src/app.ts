@@ -1,7 +1,9 @@
 import { h } from './dom';
 import { addDays, formatJa, isYmd, monthBounds, parseYmd, today, type Ymd } from './dates';
-import { DriveClient, FOLDER_NAME, type DayFiles } from './drive';
-import { GoogleAuth } from './auth';
+import {
+  FOLDER_NAME, RELAY_VERSION, RelayClient, RelayError, checkRelayUrl, clearRelaySettings, loadRelaySettings, saveRelaySettings,
+  type DayInfo, type DayPhoto,
+} from './relay';
 import { MAX_GRAPHEMES, graphemeCount, normalizeText } from './text';
 import { processPhoto, brightenJpeg, type ProcessedPhoto } from './image';
 import { effectiveDpi, TARGET_DPI } from './layout';
@@ -39,8 +41,6 @@ function loadBodyFontChoice(): string {
   return BODY_FONTS.some((f) => f.id === v) ? v! : DEFAULT_BODY_FONT;
 }
 
-class FontMissingError extends Error {}
-
 function saveCoverChoice(v: { front: string; back: string }) {
   try { localStorage.setItem(COVER_STORE, JSON.stringify(v)); } catch { /* 保存できなくても続ける */ }
 }
@@ -48,43 +48,36 @@ function saveCoverChoice(v: { front: string; back: string }) {
 const WEEK = ['日', '月', '火', '水', '木', '金', '土'];
 
 interface State {
-  days: Map<Ymd, DayFiles>;
+  days: Map<Ymd, DayInfo>;
   month: { y: number; m: number };
   loaded: boolean;
 }
 
 export class App {
-  private auth: GoogleAuth | null = null;
-  private drive: DriveClient | null = null;
+  private relay: RelayClient | null = null;
   private state: State = { days: new Map(), month: { y: new Date().getFullYear(), m: new Date().getMonth() }, loaded: false };
-  private entryCache = new Map<Ymd, DiaryEntryJson>();
-  private photoCache = new Map<string, Blob>();
+  /** 読み込んだ日の日記と写真（中継の get は写真も一緒に返すので、まとめて覚える） */
+  private dayCache = new Map<Ymd, { entry: DiaryEntryJson; photo: DayPhoto | null }>();
   private leaveGuard: (() => boolean) | null = null;
 
   private fontCache = new Map<string, Uint8Array>();
   private fontFaces = new Set<string>();
 
-  constructor(private root: HTMLElement, private clientId: string | null, private fontSources: FontSources = {}) {}
+  constructor(private root: HTMLElement, private fontSources: FontSources = {}) {}
 
-  /** 表紙用フォントを読む（Drive に保存したもの → URL の順）。OS のフォントは null（Noto Sans JP を使う）。 */
+  /** フォントを読む（public/fonts/extra/ か config.json の URL）。OS のフォントは null（Noto Sans JP を使う）。 */
   private async loadTitleFont(def: TitleFontDef): Promise<Uint8Array | null> {
     if (!def.file) return null;
     const cached = this.fontCache.get(def.id);
     if (cached) return cached;
     let bytes: Uint8Array | null = null;
+    const url = titleFontUrl(def, this.fontSources);
     try {
-      const onDrive = await this.drive?.findFont(def.id);
-      if (onDrive) bytes = new Uint8Array(await (await this.drive!.loadFile(onDrive.id)).arrayBuffer());
-    } catch { /* URL を試す */ }
-    if (!bytes) {
-      const url = titleFontUrl(def, this.fontSources);
-      try {
-        const r = url ? await fetch(url) : null;
-        const type = r?.headers.get('content-type') ?? '';
-        if (r?.ok && !type.includes('text/html')) bytes = new Uint8Array(await r.arrayBuffer());
-      } catch { /* 見つからない */ }
-    }
-    if (!bytes) throw new FontMissingError(`「${def.label}」のフォントファイルが見つかりません。`);
+      const r = url ? await fetch(url) : null;
+      const type = r?.headers.get('content-type') ?? '';
+      if (r?.ok && !type.includes('text/html')) bytes = new Uint8Array(await r.arrayBuffer());
+    } catch { /* 見つからない */ }
+    if (!bytes) throw new Error(`「${def.label}」のフォントファイルが見つかりません。`);
     this.fontCache.set(def.id, bytes);
     return bytes;
   }
@@ -107,33 +100,34 @@ export class App {
       this.leaveGuard = null;
       void this.route();
     });
-    if (!this.clientId) return this.renderSetup();
-    this.auth = new GoogleAuth(this.clientId);
-    this.drive = new DriveClient(this.auth.getToken);
-    try {
-      await this.auth.init();
-    } catch (e) {
-      return this.renderError(e);
-    }
-    if (!this.auth.signedIn) return this.renderLogin();
-    await this.afterLogin();
+    const settings = loadRelaySettings();
+    if (!settings) return this.renderSettings(true);
+    this.relay = new RelayClient(settings);
+    await this.connect();
   }
 
-  private async afterLogin() {
+  /** 中継を確かめて、日記の一覧を読む。 */
+  private async connect() {
     this.renderBusy('Google ドライブを読み込んでいます…');
     try {
-      this.state.days = await this.drive!.listDays();
+      const version = await this.relay!.ping();
+      if (version < RELAY_VERSION) {
+        throw new RelayError(`中継（Apps Script）が古い版（version ${version}）です。リポジトリの gas/Code.gs で中継を新しい版にして、「デプロイを管理」から新しいバージョンでデプロイし直してください。`, 'old_relay');
+      }
+      this.state.days = await this.relay!.listDays();
       this.state.loaded = true;
     } catch (e) {
-      return this.renderError(e);
+      return this.renderError(e, true);
     }
     await this.route();
   }
 
   private async route() {
-    if (!this.auth?.signedIn && this.clientId) return this.renderLogin();
     const hash = location.hash.replace(/^#\/?/, '');
     const [view, arg] = hash.split('/');
+    if (view === 'settings') return this.renderSettings(false);
+    if (!this.relay) return this.renderSettings(true);
+    if (!this.state.loaded) return this.connect();
     if (view === 'day' && arg && isYmd(arg)) return this.renderDay(arg);
     if (view === 'export') return this.renderExport();
     return this.renderCalendar();
@@ -160,57 +154,83 @@ export class App {
     this.mount(h('main', { class: 'center' }, h('div', { class: 'spinner', 'aria-hidden': 'true' }), h('p', {}, message)));
   }
 
-  private renderError(e: unknown) {
+  private renderError(e: unknown, withSettings = false) {
     const msg = e instanceof Error ? e.message : String(e);
     this.mount(
       this.header('写真日記'),
-      h('main', { class: 'center' }, h('p', { class: 'error' }, msg), h('button', { class: 'btn', onclick: () => location.reload() }, 'もう一度読み込む')),
-    );
-  }
-
-  private renderSetup() {
-    this.mount(
       h(
         'main',
-        { class: 'hero' },
-        h('img', { class: 'hero-art', src: heroUrl, alt: '' }),
-        h('h1', {}, '写真日記'),
-        h('p', {}, 'Google の OAuth クライアント ID が設定されていません。'),
-        h('p', { class: 'small' }, 'README の「Google Cloud Console の設定」の手順でクライアント ID を作り、config.json か環境変数 VITE_GOOGLE_CLIENT_ID で設定してください。'),
+        { class: 'center' },
+        h('p', { class: 'error', role: 'alert' }, msg),
+        h('button', { class: 'btn', onclick: () => location.reload() }, 'もう一度読み込む'),
+        withSettings ? h('a', { class: 'btn link', href: '#/settings' }, '中継の設定を変える') : null,
       ),
     );
   }
 
-  private renderLogin() {
+  /** 中継の設定（URL と合言葉）。初回と、あとから変える時。端末（localStorage）にだけ保存する。 */
+  private renderSettings(first: boolean) {
+    const cur = loadRelaySettings();
+    const url = h('input', { type: 'url', id: 'relay-url', value: cur?.url ?? '', placeholder: 'https://script.google.com/macros/s/…/exec', autocomplete: 'off', inputmode: 'url' }) as HTMLInputElement;
+    const token = h('input', { type: 'password', id: 'relay-token', value: cur?.token ?? '', autocomplete: 'off' }) as HTMLInputElement;
     const status = h('p', { class: 'small', role: 'status' });
-    const btn = h(
-      'button',
-      {
-        class: 'btn primary',
-        onclick: async () => {
-          btn.disabled = true;
-          status.textContent = 'ログインしています…';
-          try {
-            await this.auth!.requestToken('');
-            await this.afterLogin();
-          } catch (e) {
-            status.textContent = e instanceof Error ? e.message : String(e);
-            btn.disabled = false;
-          }
-        },
-      },
-      'Google でログイン',
+    const btn = h('button', { class: 'btn primary', type: 'submit' }, '確かめて保存') as HTMLButtonElement;
+    const form = h(
+      'form',
+      { class: 'settings' },
+      h('div', { class: 'field' }, h('label', { for: 'relay-url' }, '中継の URL'), url, h('p', { class: 'small muted' }, 'Apps Script の「ウェブアプリ」のデプロイの URL（…/exec）')),
+      h('div', { class: 'field' }, h('label', { for: 'relay-token' }, '合言葉'), token, h('p', { class: 'small muted' }, '中継のコード（gas/Code.gs）の TOKEN と同じもの')),
+      btn,
+      status,
     );
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const bad = checkRelayUrl(url.value);
+      if (bad) { status.textContent = bad; return; }
+      if (!token.value) { status.textContent = '合言葉を入れてください。'; return; }
+      btn.disabled = true;
+      status.textContent = '中継を確かめています…';
+      const s = { url: url.value.trim(), token: token.value };
+      const client = new RelayClient(s);
+      try {
+        const version = await client.ping();
+        saveRelaySettings(s);
+        this.relay = client;
+        this.state.loaded = false;
+        this.dayCache.clear();
+        status.textContent = version < RELAY_VERSION ? '' : '保存しました。';
+        if (location.hash !== '#/') location.hash = '#/';
+        else await this.connect();
+      } catch (e) {
+        status.textContent = e instanceof Error ? e.message : String(e);
+        btn.disabled = false;
+      }
+    });
+    const forget = cur
+      ? h('button', {
+          class: 'btn link danger',
+          type: 'button',
+          onclick: () => {
+            if (!confirm('この端末から中継の URL と合言葉を消しますか？（ドライブの日記は消えません）')) return;
+            clearRelaySettings();
+            this.relay = null;
+            this.state = { ...this.state, days: new Map(), loaded: false };
+            this.dayCache.clear();
+            this.renderSettings(true);
+          },
+        }, 'この端末から設定を消す')
+      : null;
     this.mount(
+      first ? h('span') : this.header('中継の設定', { back: '#/' }),
       h(
         'main',
-        { class: 'hero' },
-        h('img', { class: 'hero-art', src: heroUrl, alt: '' }),
-        h('h1', {}, '写真日記'),
-        h('p', {}, '毎日、写真1枚と200字までの文章を記録します。'),
-        h('p', { class: 'small' }, `記録は Google ドライブの「${FOLDER_NAME}」フォルダに保存されます。このアプリが作ったファイルにだけアクセスします。`),
-        btn,
-        status,
+        { class: first ? 'hero' : 'page' },
+        first ? h('img', { class: 'hero-art', src: heroUrl, alt: '' }) : null,
+        first ? h('h1', {}, '写真日記') : null,
+        first ? h('p', {}, '毎日、写真1枚と200字までの文章を記録します。') : null,
+        h('p', { class: 'small' }, `記録は Google ドライブの「${FOLDER_NAME}」フォルダに保存されます。ドライブへは、自分でデプロイした Google Apps Script の中継を通して保存します（README の手順）。URL と合言葉はこの端末にだけ保存します。`),
+        form,
+        forget,
       ),
     );
   }
@@ -244,7 +264,7 @@ export class App {
       'ul',
       { class: 'entry-list' },
       ...monthEntries.map((d) =>
-        h('li', {}, h('a', { href: `#/day/${d.date}` }, h('span', { class: 'entry-date' }, formatJa(d.date)), h('span', { class: 'entry-text' }, (d.preview ?? '').replace(/\n/g, ' ') || '（文章なし）'))),
+        h('li', {}, h('a', { href: `#/day/${d.date}` }, h('span', { class: 'entry-date' }, formatJa(d.date)), h('span', { class: 'entry-text' }, d.excerpt.replace(/\n/g, ' ') || '（文章なし）'))),
       ),
     );
     const shift = (n: number) => {
@@ -254,7 +274,7 @@ export class App {
     };
     this.mount(
       this.header('写真日記', {
-        actions: [h('a', { class: 'bar-btn', href: '#/export' }, 'PDF')],
+        actions: [h('a', { class: 'bar-btn', href: '#/export' }, 'PDF'), h('a', { class: 'bar-btn', href: '#/settings', 'aria-label': '中継の設定' }, '設定')],
       }),
       h(
         'main',
@@ -276,31 +296,25 @@ export class App {
 
   // ---------- 1日の記録 ----------
 
-  private async getEntry(files: DayFiles): Promise<DiaryEntryJson> {
-    const cached = this.entryCache.get(files.date);
+  /** その日の日記と写真（一度読んだら覚えておく）。ない日は null。 */
+  private async getDay(date: Ymd): Promise<{ entry: DiaryEntryJson; photo: DayPhoto | null } | null> {
+    const cached = this.dayCache.get(date);
     if (cached) return cached;
-    const e = await this.drive!.loadEntry(files);
-    this.entryCache.set(files.date, e);
-    return e;
-  }
-
-  private async getPhoto(id: string): Promise<Blob> {
-    const cached = this.photoCache.get(id);
-    if (cached) return cached;
-    const b = await this.drive!.loadPhoto(id);
-    this.photoCache.set(id, b);
-    return b;
+    const d = await this.relay!.getDay(date);
+    if (d) this.dayCache.set(date, d);
+    return d;
   }
 
   private async renderDay(date: Ymd) {
     const files = this.state.days.get(date);
     let entry: DiaryEntryJson | null = null;
-    let photoBlob: Blob | null = null;
+    let photo: DayPhoto | null = null;
     if (files) {
       this.renderBusy('読み込んでいます…');
       try {
-        entry = await this.getEntry(files);
-        if (files.photoId) photoBlob = await this.getPhoto(files.photoId);
+        const d = await this.getDay(date);
+        entry = d?.entry ?? null;
+        photo = d?.photo ?? null;
       } catch (e) {
         return this.renderError(e);
       }
@@ -323,7 +337,7 @@ export class App {
         if (dpi < TARGET_DPI) dpiNote.textContent = `この写真は小さいため、印刷すると少しぼやけるかもしれません（約${Math.round(dpi)}dpi）。`;
       }
     };
-    showPhoto(photoBlob, entry?.photo?.width, entry?.photo?.height);
+    showPhoto(photo?.blob ?? null, photo?.width, photo?.height);
 
     const status = h('p', { class: 'small', role: 'status' });
     const onFile = async (input: HTMLInputElement) => {
@@ -371,20 +385,21 @@ export class App {
       saveBtn.disabled = true;
       status.textContent = 'Google ドライブに保存しています…';
       try {
-        const res = await this.drive!.saveEntry({
+        const res = await this.relay!.saveDay({
           date,
           text,
-          existing: this.state.days.get(date),
           previous: entry,
           newPhoto: newPhoto
             ? { blob: newPhoto.blob, width: newPhoto.width, height: newPhoto.height, originalName: newPhoto.name, originalOrientation: newPhoto.orientation }
             : null,
           removePhoto,
         });
-        this.state.days.set(date, res.files);
-        this.entryCache.set(date, res.entry);
-        if (newPhoto && res.files.photoId) this.photoCache.set(res.files.photoId, newPhoto.blob);
+        if (newPhoto) photo = { blob: newPhoto.blob, bytes: new Uint8Array(await newPhoto.blob.arrayBuffer()), width: newPhoto.width, height: newPhoto.height };
+        else if (removePhoto) photo = null;
+        this.state.days.set(date, { ...res.info, hasPhoto: !!photo });
+        this.dayCache.set(date, { entry: res.entry, photo });
         entry = res.entry;
+        removePhoto = false;
         newPhoto = null;
         dirty = false;
         status.textContent = `保存しました（${new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })}）`;
@@ -403,9 +418,9 @@ export class App {
             onclick: async () => {
               if (!confirm(`${formatJa(date)}の記録を削除しますか？（Google ドライブのゴミ箱に移ります）`)) return;
               try {
-                await this.drive!.deleteDay(this.state.days.get(date)!);
+                await this.relay!.deleteDay(date);
                 this.state.days.delete(date);
-                this.entryCache.delete(date);
+                this.dayCache.delete(date);
                 dirty = false;
                 location.hash = '#/';
               } catch (e) {
@@ -470,8 +485,6 @@ export class App {
     let fontId = loadFontChoice();
     const fontSelect = h('select', { id: 'title-font' }, ...TITLE_FONTS.map((f) => h('option', { value: f.id, selected: f.id === fontId }, f.label))) as HTMLSelectElement;
     const fontNote = h('p', { class: 'small muted', role: 'status' });
-    const fontFile = h('input', { type: 'file', accept: '.otf,.ttf,font/otf,font/ttf', id: 'font-file', class: 'visually-hidden' }) as HTMLInputElement;
-    const fontUpload = h('label', { class: 'btn', for: 'font-file', hidden: true }, 'フォントファイルを選んで Google ドライブに保存');
     let previewFamily = '';
     let bodyFontId = loadBodyFontChoice();
     const bodyFontSelect = h('select', { id: 'body-font' }, ...BODY_FONTS.map((f) => h('option', { value: f.id, selected: f.id === bodyFontId }, f.label))) as HTMLSelectElement;
@@ -517,15 +530,13 @@ export class App {
     const applyFont = async () => {
       const def = TITLE_FONTS.find((f) => f.id === fontId)!;
       fontNote.textContent = def.note;
-      fontUpload.hidden = true;
       previewFamily = '';
       if (def.file) {
         try {
           const bytes = await this.loadTitleFont(def);
           previewFamily = await this.registerFontFace(def, bytes!);
         } catch (e) {
-          fontNote.textContent = e instanceof FontMissingError ? `${e.message}ファイルを選ぶと Google ドライブの「${FOLDER_NAME}」フォルダに保存して使います。` : String(e);
-          fontUpload.hidden = false;
+          fontNote.textContent = e instanceof Error ? e.message : String(e);
         }
       }
       renderPicker();
@@ -536,19 +547,6 @@ export class App {
       try { localStorage.setItem(FONT_STORE, fontId); } catch { /* 無視 */ }
       void applyFont();
     void applyBodyFont();
-    });
-    fontFile.addEventListener('change', async () => {
-      const file = fontFile.files?.[0];
-      fontFile.value = '';
-      if (!file) return;
-      fontNote.textContent = 'Google ドライブに保存しています…';
-      try {
-        await this.drive!.saveFont(fontId, file, file.name);
-        this.fontCache.set(fontId, new Uint8Array(await file.arrayBuffer()));
-        await applyFont();
-      } catch (e) {
-        fontNote.textContent = e instanceof Error ? e.message : String(e);
-      }
     });
     const folio = h('input', { type: 'checkbox', id: 'folio', checked: true }) as HTMLInputElement;
     const brighten = h('input', { type: 'checkbox', id: 'brighten', checked: true }) as HTMLInputElement;
@@ -632,15 +630,13 @@ export class App {
         const entries: PrintEntry[] = [];
         let done = 0;
         progress.textContent = `日記を読み込んでいます… 0/${days.length}`;
+        // 1日ずつ中継から読む（同時に3つまで。読んだ日は覚えておく）
         await mapLimit(days, 3, async (d) => {
-          const files = this.state.days.get(d)!;
-          const e = await this.getEntry(files);
-          let photo: PrintEntry['photo'];
-          if (files.photoId && e.photo) {
-            const blob = await this.getPhoto(files.photoId);
-            photo = { jpeg: new Uint8Array(await blob.arrayBuffer()), width: e.photo.width, height: e.photo.height };
+          const day = await this.getDay(d);
+          if (day) {
+            const p = day.photo;
+            entries.push({ date: d, text: day.entry.text, photo: p && p.width && p.height ? { jpeg: p.bytes, width: p.width, height: p.height } : undefined });
           }
-          entries.push({ date: d, text: e.text, photo });
           progress.textContent = `日記を読み込んでいます… ${++done}/${days.length}`;
         });
         progress.textContent = 'フォントを読み込んでいます…';
@@ -715,8 +711,6 @@ export class App {
         row('タイトル（表紙）', title),
         row('表紙の文字のフォント', fontSelect),
         fontNote,
-        fontUpload,
-        fontFile,
         row('本文と日付のフォント', bodyFontSelect),
         bodyFontNote,
         bodySample,

@@ -92,7 +92,7 @@ a { color: var(--accent); }
 .photo-box img { width: 100%; height: 100%; object-fit: contain; background: #fff; }
 .pick-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 12px 0 18px; }
 .field-label { display: block; font-weight: 600; margin-bottom: 6px; }
-textarea, input[type='text'], input[type='date'], select {
+textarea, input[type='text'], input[type='date'], input[type='url'], input[type='password'], select {
   width: 100%; font: inherit; font-size: 1rem; line-height: 1.7;
   padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--ink);
 }
@@ -104,6 +104,10 @@ textarea:focus, input:focus, select:focus { outline: 2px solid var(--accent); ou
 
 /* 書き出し */
 .export .field { margin: 14px 0; }
+.settings { text-align: left; margin-top: 16px; }
+.settings .field { margin: 14px 0; }
+.settings .field > label { display: block; font-weight: 600; margin-bottom: 6px; }
+.settings .field p { margin: 4px 0 0; }
 .export .field > label { display: block; font-weight: 600; margin-bottom: 6px; }
 .export .check { display: grid; grid-template-columns: 24px 1fr; align-items: center; column-gap: 8px; }
 .export .check > label { margin: 0; }
