@@ -596,7 +596,6 @@ export class App {
         textarea,
         counter,
         h('div', { class: 'field font-row' }, h('label', { for: 'day-font' }, '文章のフォント'), fontSel),
-        h('p', { class: 'field-label' }, 'プレビュー'),
         textPreview,
         h('div', { class: 'save-row' }, saveBtn),
         status,
