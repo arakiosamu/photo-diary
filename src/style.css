@@ -155,10 +155,8 @@ textarea:focus, input:focus, select:focus { outline: 2px solid var(--accent); ou
 .font-row label { font-size: 0.9rem; }
 .font-row select { min-width: 0; width: 100%; }
 /* 文章を PDF と同じ字形で描いた SVG */
-.text-preview { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 4px 0 14px; color: #222; }
+.text-preview { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 4px 0 14px; color: #222; font-size: 1rem; }
 .text-preview svg { display: block; width: 100%; height: auto; }
-.text-preview svg .over { fill: #c0392b; opacity: 0.75; }
-.text-preview svg .box-line { stroke: #c0392b; stroke-dasharray: 4 3; stroke-width: 0.8; }
 .entry-text.entry-text { white-space: pre-line; display: block; -webkit-line-clamp: unset; overflow: visible; min-width: 0; }
 .entry-text .excerpt-svg { display: block; width: 100%; height: auto; }
 

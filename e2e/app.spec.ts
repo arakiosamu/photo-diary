@@ -309,14 +309,19 @@ test('スマホの幅（360px）: 一覧のカードの文章はカードの幅�
   await page.locator('.entry-list').scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${SHOTS}/12-list-wrap-360.png`, fullPage: true });
 
-  // 記録画面のプレビュー: 長い文章も改行の多い文章も、PDF と同じ行で折り返して枠の幅に収まる
-  for (const [d, minLines] of [['20', 2], ['22', 12]] as const) {
+  // 記録画面のプレビュー: 入力欄と同じ大きさの字で、枠の幅に合わせて折り返す（印刷の改行とは別）。印刷の点線は引かない
+  for (const [d, minLines] of [['20', 4], ['22', 12]] as const) {
     await page.goto(`./#/day/2026-12-${d}`);
     const svg = page.locator('.text-preview svg');
     await expect(svg.locator('use').first()).toBeAttached({ timeout: 30_000 });
     await expect.poll(() => svg.locator('g').count()).toBeGreaterThanOrEqual(minLines);
     const [boxB, svgB] = [await page.locator('.text-preview').boundingBox(), await svg.boundingBox()];
     expect(svgB!.x + svgB!.width).toBeLessThanOrEqual(boxB!.x + boxB!.width);
+    // SVG は縮めずに等倍で描く（1単位 = 1px）。字の大きさは入力欄と同じ
+    const scale = await svg.evaluate((el) => el.getBoundingClientRect().width / (el as SVGSVGElement).viewBox.baseVal.width);
+    expect(Math.abs(scale - 1)).toBeLessThan(0.01);
+    expect(await page.locator('.text-preview').evaluate((el) => getComputedStyle(el).fontSize)).toBe(await page.locator('#diary-text').evaluate((el) => getComputedStyle(el).fontSize));
+    await expect(svg.locator('line')).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
     await page.locator('.text-preview').scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${SHOTS}/13-preview-360-${d}.png` });
@@ -325,6 +330,21 @@ test('スマホの幅（360px）: 一覧のカードの文章はカードの幅�
   await page.locator('#diary-text').fill('一行目\n\n三行目');
   await expect.poll(() => page.locator('.text-preview svg g').count()).toBe(3);
   await expect.poll(() => page.locator('.text-preview svg g').nth(1).locator('use').count()).toBe(0);
+
+  // 画面の幅が変わったら、プレビューも折り返し直す
+  await page.locator('#diary-text').fill(long);
+  await expect.poll(() => page.locator('.text-preview svg g').count()).toBeGreaterThanOrEqual(4);
+  const linesAt360 = await page.locator('.text-preview svg g').count();
+  await page.setViewportSize({ width: 300, height: 740 });
+  await expect.poll(() => page.locator('.text-preview svg g').count()).toBeGreaterThan(linesAt360);
+  await page.setViewportSize({ width: 360, height: 740 });
+
+  // フロップデザインフォント: かなと英数字はこのフォントの字形、漢字と句読点は Noto Sans JP（この字体のファイルには漢字・句読点がない）
+  await page.locator('#day-font').selectOption('flop');
+  const usedKeys = async () => page.locator('.text-preview svg use').evaluateAll((us) => us.map((u) => u.getAttribute('href')!.replace(/^#t[a-z0-9]{6}/, '')[0]));
+  await expect.poll(async () => (await usedKeys()).filter((k) => k === 'p').length, { timeout: 30_000 }).toBeGreaterThan(30);
+  await page.locator('.text-preview').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `${SHOTS}/13-preview-360-flop.png` });
 });
 
 test('入力欄で改行とスペースを薄い記号で見せる（Android Chrome・iPhone の WebKit）。記号は表示だけで、文章には入らない', async ({ page, browserName }) => {
