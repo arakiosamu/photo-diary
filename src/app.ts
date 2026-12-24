@@ -1,4 +1,5 @@
 import { h } from './dom';
+import { withWhitespaceMarks } from './whitespaceMarks';
 import { addDays, formatJa, isYmd, monthBounds, parseYmd, today, type Ymd } from './dates';
 import {
   FOLDER_NAME, RELAY_VERSION, RelayClient, RelayError, checkRelayUrl, clearRelaySettings, loadRelaySettings, saveRelaySettings,
@@ -6,7 +7,7 @@ import {
 } from './relay';
 import { MAX_GRAPHEMES, graphemeCount, normalizeText } from './text';
 import { processPhoto, brightenJpeg, type ProcessedPhoto } from './image';
-import { CONTENT_W, DIARY, FONT_ASCENT, effectiveDpi, mm, TARGET_DPI } from './layout';
+import { DIARY, effectiveDpi, TARGET_DPI } from './layout';
 import { BINDING_LABEL, planPages, PageCountError, type Binding } from './pagination';
 import { COVER_ARTS, COVER_KEYS, COVER_SET, coverArt, type CoverArtSpec } from './coverDesign';
 import { DEFAULT_BRIGHTEN } from './color';
@@ -397,15 +398,45 @@ export class App {
     return p;
   }
 
-  /** 文章を PDF と同じ折り返しと字形で、SVG にして el に入れる（入らない行は色を変え、枠の下端に線を引く）。 */
-  private async drawDayText(el: HTMLElement, text: string, fontId: string): Promise<{ lines: number; maxLines: number }> {
+  /** el の幅で折り返し直す関数（幅が変わったら描き直す） */
+  private wrapRedraw = new WeakMap<HTMLElement, { width: number; draw: () => void }>();
+  private drawTicket = new WeakMap<HTMLElement, number>();
+  private wrapObserver = typeof ResizeObserver !== 'undefined'
+    ? new ResizeObserver((items) => {
+      for (const it of items) {
+        const el = it.target as HTMLElement;
+        const w = this.wrapRedraw.get(el);
+        if (w && w.width !== el.clientWidth) requestAnimationFrame(w.draw);
+      }
+    })
+    : null;
+
+  /**
+   * 文章を、その日のフォントの字形（漢字などは Noto Sans JP で補う。PDF と同じ字形）で、SVG にして el に入れる。
+   * 字の大きさは el の文字の大きさ（入力欄と同じ）。折り返しは el の幅に合わせる（印刷の改行とは違う。文中の改行はそのまま）。
+   */
+  private async drawDayText(el: HTMLElement, text: string, fontId: string): Promise<void> {
+    const ticket = (this.drawTicket.get(el) ?? 0) + 1;
+    this.drawTicket.set(el, ticket);
     const face = await this.outlineFaceFor(fontId);
-    const { wrapLikePdf, linesSvg } = await import('./svgText');
-    const { lines, maxLines } = wrapLikePdf(text, face);
-    const box = mm(DIARY.text.h);
-    const height = Math.max(box, lines.length * DIARY.lineGap + 6);
-    el.innerHTML = linesSvg(lines, face, { width: mm(CONTENT_W), height, overflowFrom: maxLines, boxLine: lines.length > maxLines ? DIARY.textSize * FONT_ASCENT + (maxLines - 1) * DIARY.lineGap + (DIARY.lineGap - DIARY.textSize * FONT_ASCENT) / 2 + DIARY.textSize * 0.15 : undefined, label: text });
-    return { lines: lines.length, maxLines };
+    const [{ linesSvg }, { wrapText }] = await Promise.all([import('./svgText'), import('./wrap')]);
+    // 読み込みを待つ間に、新しい文章で描き直しが始まっていたら、古い方は描かない
+    if (this.drawTicket.get(el) !== ticket) return;
+    const body = face.sanitize(normalizeText(text));
+    const draw = () => {
+      const cs = getComputedStyle(el);
+      const width = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      // まだ画面に並んでいない（幅が 0）時は、並んだあと（大きさの変化）に描く
+      this.wrapRedraw.set(el, { width: el.clientWidth, draw });
+      if (width <= 0) return;
+      const size = parseFloat(cs.fontSize) || 16;
+      const gap = size * 1.7;
+      const lines = wrapText(body, width, (t) => face.width(t, size), { hang: false });
+      while (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
+      el.innerHTML = linesSvg(lines, face, { width, height: (lines.length - 1) * gap + size * 1.5, size, lineGap: gap, label: text });
+    };
+    draw();
+    this.wrapObserver?.observe(el);
   }
 
   /**
@@ -521,6 +552,8 @@ export class App {
       counter.textContent = left >= 0 ? `残り ${left} 字` : `${-left} 字オーバー`;
       counter.classList.toggle('over', left < 0);
       saveBtn.disabled = left < 0 || (!dirty && !!files);
+      // 保存のあとに書き換えたら、「保存しました」を消す（まだ保存していないため）
+      if (dirty && status.textContent?.startsWith('保存しました')) status.textContent = '';
     };
     textarea.addEventListener('input', () => {
       dirty = true;
@@ -609,7 +642,7 @@ export class App {
           gallery,
         ),
         h('label', { class: 'field-label', for: 'diary-text' }, '文章'),
-        textarea,
+        withWhitespaceMarks(textarea),
         counter,
         h('div', { class: 'field font-row' }, h('label', { for: 'day-font' }, '文章のフォント'), fontSel),
         textPreview,

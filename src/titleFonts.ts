@@ -44,7 +44,7 @@ export const DEFAULT_TITLE_FONT = 'os';
  */
 export const BODY_FONTS: TitleFontDef[] = [
   { id: 'default', label: 'デフォルト', file: null, note: 'PDF では Noto Sans JP' },
-  { id: 'flop', label: 'フロップデザインフォント', file: 'flop-design-web.otf', note: '手書き風。漢字6720字。ない漢字は Noto Sans JP で補う' },
+  { id: 'flop', label: 'フロップデザインフォント', file: 'flop-design-web.otf', note: 'かなと英数字のみ（このファイルの漢字・句読点は輪郭が空）。漢字・句読点・かぎかっこは Noto Sans JP で補う' },
   { id: 'aiko', label: 'Aiko', file: 'AikoWeb.otf', note: 'かなと英数字のみ。漢字・句読点・かぎかっこは Noto Sans JP で補う' },
   { id: 'cookieB', label: 'クッキーあんどクリーム B', file: 'CookieandCream-B.otf', note: 'かな・英数字・句読点のみ。漢字とかぎかっこは Noto Sans JP で補う' },
   { id: 'amayadori', label: 'AMAYADORI', file: 'AMAYA48.TTF', legacy: { map: 'amayadori' }, note: '古い Mac のかなフォント。ひらがな・句読点・！？のみ。カタカナ・漢字・英数字は Noto Sans JP で補う' },

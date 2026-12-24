@@ -2,10 +2,10 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { PDFDict, PDFDocument, PDFName } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
-import { buildDiaryPdf, layoutText } from '../src/pdf';
+import { buildDiaryPdf } from '../src/pdf';
 import { pdfFontFace } from '../src/textface';
 import { openBodyOutline } from '../src/bodyFont';
-import { glyphPath, linesSvg, outlineFace, wrapLikePdf } from '../src/svgText';
+import { glyphPath, linesSvg, outlineFace } from '../src/svgText';
 import { sampleEntries } from '../scripts/sample-data';
 import type { OutlineFont } from '../src/textface';
 
@@ -36,14 +36,14 @@ describe('日ごとの文章のフォント（PDF）', () => {
   }, 60_000);
 });
 
-describe('画面の文章の描き方（SVG、PDF と同じ字形と折り返し）', () => {
-  it('Noto Sans JP だけの時、折り返しは PDF の layoutText と同じ', async () => {
+describe('画面の文章の描き方（SVG、PDF と同じ字形）', () => {
+  it('Noto Sans JP だけの時、字の幅は PDF と同じ', async () => {
     const face = outlineFace(null, noto);
     const doc = await PDFDocument.create();
     doc.registerFontkit(fontkit);
     const pdfFace = pdfFontFace(await doc.embedFont(font, { subset: false }));
-    const text = '今日は朝から晴れて、近所の公園まで散歩に出かけた。Walking in the park with friends.\n改行\n\n'.repeat(3);
-    expect(wrapLikePdf(text, face).lines).toEqual(layoutText(text, pdfFace).lines);
+    const line = '今日は朝から晴れて、近所の公園まで散歩に出かけた。Walking in the park.';
+    expect(face.width(line, 10)).toBeCloseTo(pdfFace.width(line, 10), 3);
   }, 60_000);
 
   it('古い Mac のかなフォント: かなは対応表どおりの字形、漢字は Noto Sans JP の字形で描く', async () => {
@@ -58,12 +58,5 @@ describe('画面の文章の描き方（SVG、PDF と同じ字形と折り返し
     expect(glyphPath(gs[0].glyph)).toMatch(/^M/);
     // Noto Sans JP にない字は「〓」（PDF と同じ）
     expect(face.sanitize('雨😀')).toBe('雨〓');
-  });
-
-  it('あふれた行には印を付け、枠の下端に線を引く', () => {
-    const face = outlineFace(null, noto);
-    const svg = linesSvg(['1', '2', '3'], face, { width: 100, height: 60, overflowFrom: 2, boxLine: 40 });
-    expect(svg.match(/class="over"/g)).toHaveLength(1);
-    expect(svg).toContain('class="box-line"');
   });
 });
