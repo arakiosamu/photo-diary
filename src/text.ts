@@ -24,3 +24,16 @@ export function remaining(text: string, max = MAX_GRAPHEMES): number {
 export function normalizeText(text: string): string {
   return text.replace(/\r\n?/g, '\n');
 }
+
+/** フォントにない文字（絵文字など）は「〓」に置き換える（豆腐を出さない）。 */
+export function sanitizeForFont(text: string, hasGlyph: (cp: number) => boolean): string {
+  let out = '';
+  for (const ch of text) {
+    const cp = ch.codePointAt(0)!;
+    if (ch === '\n') { out += ch; continue; }
+    // 異体字セレクタ・ZWJ・制御文字は捨てる
+    if ((cp >= 0xfe00 && cp <= 0xfe0f) || cp === 0x200d || (cp >= 0xe0100 && cp <= 0xe01ef) || cp < 0x20) continue;
+    out += hasGlyph(cp) ? ch : '〓';
+  }
+  return out;
+}

@@ -134,3 +134,15 @@ describe('中継の設定', () => {
     expect(checkRelayUrl('こんにちは')).toMatch('形');
   });
 });
+
+describe('日ごとのフォントの保存', () => {
+  it('font を JSON に入れて読み戻す。入れなければ項目なし（前の版の JSON と同じ）', async () => {
+    const { relay, gas } = setup();
+    await relay.saveDay({ date: '2026-12-05', text: 'a', font: 'aiko' });
+    expect((await relay.getDay('2026-12-05'))!.entry.font).toBe('aiko');
+    expect(JSON.parse(new TextDecoder().decode(gas.file('2026-12-05.json')!.bytes)).font).toBe('aiko');
+    await relay.saveDay({ date: '2026-12-05', text: 'b', font: null });
+    expect((await relay.getDay('2026-12-05'))!.entry.font).toBeUndefined();
+    expect(JSON.parse(new TextDecoder().decode(gas.file('2026-12-05.json')!.bytes))).not.toHaveProperty('font');
+  });
+});

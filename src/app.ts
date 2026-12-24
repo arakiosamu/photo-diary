@@ -6,12 +6,14 @@ import {
 } from './relay';
 import { MAX_GRAPHEMES, graphemeCount, normalizeText } from './text';
 import { processPhoto, brightenJpeg, type ProcessedPhoto } from './image';
-import { effectiveDpi, TARGET_DPI } from './layout';
+import { CONTENT_W, DIARY, effectiveDpi, mm, TARGET_DPI } from './layout';
 import { BINDING_LABEL, planPages, PageCountError, type Binding } from './pagination';
 import { COVER_ARTS, COVER_KEYS, COVER_SET, coverArt, type CoverArtSpec } from './coverDesign';
 import { DEFAULT_BRIGHTEN } from './color';
 import type { DiaryEntryJson, PrintEntry } from './types';
-import { LEGACY_MAPS, legacySegments } from './legacyKana';
+import type { OutlineFace } from './svgText';
+import type { BuildOptions } from './pdf';
+import type { OutlineFont } from './textface';
 import { BODY_FONTS, DEFAULT_BODY_FONT, DEFAULT_TITLE_FONT, TITLE_FONTS, titleFontUrl, type FontSources, type TitleFontDef } from './titleFonts';
 import heroUrl from '../assets/web/sozai_A_480.jpg?url';
 import headerUrl from '../assets/web/sozai_L_480.jpg?url';
@@ -45,6 +47,24 @@ function saveCoverChoice(v: { front: string; back: string }) {
   try { localStorage.setItem(COVER_STORE, JSON.stringify(v)); } catch { /* 保存できなくても続ける */ }
 }
 
+/** その日に選んだフォントを、この端末にも覚えておく（一覧で、開いていない日もそのフォントで描くため） */
+const DAY_FONT_STORE = 'photo-diary.dayFonts';
+function loadDayFonts(): Record<string, string> {
+  try {
+    const v = JSON.parse(localStorage.getItem(DAY_FONT_STORE) ?? '{}');
+    return v && typeof v === 'object' ? v : {};
+  } catch {
+    return {};
+  }
+}
+function rememberDayFont(date: string, font: string | undefined | null) {
+  const map = loadDayFonts();
+  if ((map[date] ?? null) === (font ?? null)) return;
+  if (font) map[date] = font;
+  else delete map[date];
+  try { localStorage.setItem(DAY_FONT_STORE, JSON.stringify(map)); } catch { /* 無視 */ }
+}
+
 const WEEK = ['日', '月', '火', '水', '木', '金', '土'];
 
 interface State {
@@ -59,6 +79,10 @@ export class App {
   /** 読み込んだ日の日記と写真（中継の get は写真も一緒に返すので、まとめて覚える） */
   private dayCache = new Map<Ymd, { entry: DiaryEntryJson; photo: DayPhoto | null }>();
   private leaveGuard: (() => boolean) | null = null;
+
+  /** 画面で文章を描く字形（フォントの id → 読み込み中または読み込んだもの） */
+  private outlineFaces = new Map<string, Promise<OutlineFace>>();
+  private notoOutline: Promise<OutlineFont> | null = null;
 
   private fontCache = new Map<string, Uint8Array>();
   private fontFaces = new Set<string>();
@@ -259,13 +283,27 @@ export class App {
         ),
       );
     }
+    const bookFontId = loadBodyFontChoice();
     const monthEntries = [...this.state.days.values()].filter((d) => d.date >= first && d.date <= last).sort((a, b) => b.date.localeCompare(a.date));
     const list = h(
       'ul',
       { class: 'entry-list' },
-      ...monthEntries.map((d) =>
-        h('li', {}, h('a', { href: `#/day/${d.date}` }, h('span', { class: 'entry-date' }, formatJa(d.date)), h('span', { class: 'entry-text' }, d.excerpt.replace(/\n/g, ' ') || '（文章なし）'))),
-      ),
+      ...monthEntries.map((d) => {
+        // 文章の先頭は、その日のフォント（選んでいなければ本の本文フォント）で、PDF と同じ字形で描く
+        const excerpt = d.excerpt.replace(/\n/g, ' ');
+        const text = h('span', { class: 'entry-text' }, excerpt || '（文章なし）');
+        if (excerpt) {
+          const fontId = this.dayFontOf(d.date) ?? bookFontId;
+          void Promise.all([this.outlineFaceFor(fontId), import('./svgText')]).then(([face, { linesSvg }]) => {
+            const line = face.sanitize(excerpt);
+            const w = face.width(line, DIARY.textSize) + 2;
+            const svg = linesSvg([line], face, { width: w, height: DIARY.textSize * 1.45 });
+            text.replaceChildren(h('span', { class: 'visually-hidden' }, excerpt));
+            text.insertAdjacentHTML('beforeend', svg.replace('<svg ', `<svg class="excerpt-svg" style="width:${(w / DIARY.textSize).toFixed(2)}em" `));
+          }).catch(() => { /* 字形を読めなければ、ふつうの文字のまま */ });
+        }
+        return h('li', {}, h('a', { href: `#/day/${d.date}` }, h('span', { class: 'entry-date' }, formatJa(d.date)), text));
+      }),
     );
     const shift = (n: number) => {
       const dt = new Date(y, m + n, 1);
@@ -301,8 +339,67 @@ export class App {
     const cached = this.dayCache.get(date);
     if (cached) return cached;
     const d = await this.relay!.getDay(date);
-    if (d) this.dayCache.set(date, d);
+    if (d) {
+      this.dayCache.set(date, d);
+      rememberDayFont(date, d.entry.font);
+    }
     return d;
+  }
+
+  /**
+   * その日の文章を画面で描くための字形（PDF と同じ対応表と輪郭。ない字は Noto Sans JP の輪郭で補う）。
+   * Noto Sans JP（約5.7MB）は、最初に使う時に1回だけ読む。
+   */
+  private outlineFaceFor(id: string): Promise<OutlineFace> {
+    let p = this.outlineFaces.get(id);
+    if (!p) {
+      p = (async () => {
+        const [{ outlineFace }, { openBodyOutline }, fontkit] = await Promise.all([import('./svgText'), import('./bodyFont'), import('@pdf-lib/fontkit')]);
+        if (!this.notoOutline) {
+          this.notoOutline = (async () => {
+            const r = await fetch('./fonts/NotoSansJP-Regular.ttf');
+            if (!r.ok) throw new Error('Noto Sans JP を読み込めませんでした');
+            const bytes = new Uint8Array(await r.arrayBuffer());
+            this.fontCache.set('./fonts/NotoSansJP-Regular.ttf', bytes);
+            return fontkit.default.create(bytes as any) as unknown as OutlineFont;
+          })();
+        }
+        const noto = await this.notoOutline;
+        const def = BODY_FONTS.find((f) => f.id === id);
+        let primary: OutlineFont | null = null;
+        if (def?.file) {
+          const bytes = await this.loadTitleFont(def);
+          const extra = def.legacy?.extra;
+          const extraBytes = extra ? await this.loadTitleFont({ id: extra.id, label: extra.label, file: extra.file, note: '' }) : null;
+          primary = await openBodyOutline(bytes, def.legacy ? { map: def.legacy.map, extra: extra && extraBytes ? { bytes: extraBytes, map: extra.map } : undefined } : null);
+        }
+        return outlineFace(primary, noto);
+      })();
+      p.catch(() => this.outlineFaces.delete(id));
+      this.outlineFaces.set(id, p);
+    }
+    return p;
+  }
+
+  /** 文章を PDF と同じ折り返しと字形で、SVG にして el に入れる（入らない行は色を変え、枠の下端に線を引く）。 */
+  private async drawDayText(el: HTMLElement, text: string, fontId: string): Promise<{ lines: number; maxLines: number }> {
+    const face = await this.outlineFaceFor(fontId);
+    const { wrapLikePdf, linesSvg } = await import('./svgText');
+    const { lines, maxLines } = wrapLikePdf(text, face);
+    const box = mm(DIARY.text.h);
+    const height = Math.max(box, lines.length * DIARY.lineGap + 6);
+    el.innerHTML = linesSvg(lines, face, { width: mm(CONTENT_W), height, overflowFrom: maxLines, boxLine: lines.length > maxLines ? box : undefined, label: text });
+    return { lines: lines.length, maxLines };
+  }
+
+  /**
+   * その日に選んだ文章のフォント。読んだ日の JSON か、この端末で覚えている分から（中継の一覧にはフォントがないため）。
+   * 選んでいなければ null（本の本文フォント）。
+   */
+  private dayFontOf(date: Ymd): string | null {
+    const cached = this.dayCache.get(date);
+    const f = cached ? cached.entry.font : loadDayFonts()[date];
+    return f && BODY_FONTS.some((b) => b.id === f) ? f : null;
   }
 
   private async renderDay(date: Ymd) {
@@ -364,6 +461,42 @@ export class App {
 
     const textarea = h('textarea', { id: 'diary-text', rows: 7, placeholder: '今日のこと（200字まで）', 'aria-describedby': 'counter' }) as HTMLTextAreaElement;
     textarea.value = entry?.text ?? '';
+    // 入力欄は Noto Sans JP のまま。選んだフォントでの見え方は、下のプレビュー（PDF と同じ描き方）で見せる
+    textarea.style.fontFamily = `${notoFamily()}, system-ui, sans-serif`;
+
+    // 文章のフォント（その日ごと。選ばなければ本を作る画面の本文フォント）
+    const bookFont = BODY_FONTS.find((f) => f.id === loadBodyFontChoice())!;
+    const savedFont = entry?.font && BODY_FONTS.some((f) => f.id === entry!.font) ? entry.font : '';
+    const fontSel = h(
+      'select',
+      { id: 'day-font' },
+      h('option', { value: '' }, `本の設定に合わせる（${bookFont.label}）`),
+      ...BODY_FONTS.map((f) => h('option', { value: f.id }, f.label)),
+    ) as HTMLSelectElement;
+    fontSel.value = savedFont;
+    const textPreview = h('div', { class: 'text-preview' });
+    let previewSeq = 0;
+    const drawPreview = async () => {
+      const id = fontSel.value || bookFont.id;
+      const seq = ++previewSeq;
+      try {
+        await this.drawDayText(textPreview, normalizeText(textarea.value), id);
+      } catch (e) {
+        if (seq === previewSeq) textPreview.replaceChildren(h('p', { class: 'small muted' }, e instanceof Error ? e.message : String(e)));
+      }
+    };
+    let previewTimer = 0;
+    textarea.addEventListener('input', () => {
+      clearTimeout(previewTimer);
+      previewTimer = window.setTimeout(() => void drawPreview(), 120);
+    });
+    fontSel.addEventListener('change', () => {
+      dirty = textChanged() || fontSel.value !== savedFontNow;
+      updateSave();
+      void drawPreview();
+    });
+    let savedFontNow = savedFont;
+    const textChanged = () => normalizeText(textarea.value) !== (entry?.text ?? '');
     const counter = h('p', { id: 'counter', class: 'counter', 'aria-live': 'polite' });
     const saveBtn = h('button', { class: 'btn primary', onclick: () => save() }, '保存する') as HTMLButtonElement;
     const updateSave = () => {
@@ -378,6 +511,7 @@ export class App {
       updateSave();
     });
     updateSave();
+    void drawPreview();
 
     const save = async () => {
       const text = normalizeText(textarea.value);
@@ -393,7 +527,10 @@ export class App {
             ? { blob: newPhoto.blob, width: newPhoto.width, height: newPhoto.height, originalName: newPhoto.name, originalOrientation: newPhoto.orientation }
             : null,
           removePhoto,
+          font: fontSel.value || null,
         });
+        savedFontNow = fontSel.value;
+        rememberDayFont(date, fontSel.value || null);
         if (newPhoto) photo = { blob: newPhoto.blob, bytes: new Uint8Array(await newPhoto.blob.arrayBuffer()), width: newPhoto.width, height: newPhoto.height };
         else if (removePhoto) photo = null;
         this.state.days.set(date, { ...res.info, hasPhoto: !!photo });
@@ -458,6 +595,8 @@ export class App {
         h('label', { class: 'field-label', for: 'diary-text' }, '文章'),
         textarea,
         counter,
+        h('div', { class: 'field font-row' }, h('label', { for: 'day-font' }, '文章のフォント'), fontSel),
+        textPreview,
         h('div', { class: 'save-row' }, saveBtn),
         status,
         del,
@@ -490,36 +629,17 @@ export class App {
     const bodyFontSelect = h('select', { id: 'body-font' }, ...BODY_FONTS.map((f) => h('option', { value: f.id, selected: f.id === bodyFontId }, f.label))) as HTMLSelectElement;
     const bodyFontNote = h('p', { class: 'small muted', role: 'status' });
     const sampleText = '朝から雪。駅までの道で、子どもたちが小さな雪だるまを作っていた。';
-    const bodySample = h('p', { class: 'font-sample' }, sampleText);
+    const bodySample = h('div', { class: 'font-sample text-preview', 'data-font': bodyFontId }, sampleText);
     const applyBodyFont = async () => {
       const def = BODY_FONTS.find((f) => f.id === bodyFontId)!;
       bodyFontNote.textContent = def.note;
-      bodySample.style.fontFamily = '';
-      bodySample.replaceChildren(sampleText);
-      if (def.file) {
-        try {
-          const fam = await this.registerFontFace(def, (await this.loadTitleFont(def))!);
-          if (def.legacy) {
-            // 古い Mac のかなフォント: かなをそのフォントの文字コードに置き換え、字ごとにフォントを分けて見せる
-            const fams = [fam];
-            const maps = [LEGACY_MAPS[def.legacy.map]];
-            const extra = def.legacy.extra;
-            if (extra) {
-              const xdef: TitleFontDef = { id: extra.id, label: extra.label, file: extra.file, note: '' };
-              fams.push(await this.registerFontFace(xdef, (await this.loadTitleFont(xdef))!));
-              maps.push(LEGACY_MAPS[extra.map]);
-            }
-            bodySample.replaceChildren(
-              ...legacySegments(sampleText, maps).map((seg) =>
-                seg.part < 0 ? document.createTextNode(seg.text) : h('span', { style: `font-family: '${fams[seg.part]}'` }, seg.text),
-              ),
-            );
-          } else {
-            bodySample.style.fontFamily = `'${fam}', system-ui, sans-serif`;
-          }
-        } catch (e) {
-          bodyFontNote.textContent = e instanceof Error ? e.message : String(e);
-        }
+      bodySample.dataset.font = bodyFontId;
+      try {
+        // PDF と同じ描き方（対応表と輪郭、ない字は Noto Sans JP）で見本を描く
+        await this.drawDayText(bodySample, sampleText, bodyFontId);
+      } catch (e) {
+        bodySample.replaceChildren(sampleText);
+        bodyFontNote.textContent = e instanceof Error ? e.message : String(e);
       }
     };
     bodyFontSelect.addEventListener('change', () => {
@@ -546,8 +666,8 @@ export class App {
       fontId = fontSelect.value;
       try { localStorage.setItem(FONT_STORE, fontId); } catch { /* 無視 */ }
       void applyFont();
-    void applyBodyFont();
     });
+    void applyBodyFont();
     const folio = h('input', { type: 'checkbox', id: 'folio', checked: true }) as HTMLInputElement;
     const brighten = h('input', { type: 'checkbox', id: 'brighten', checked: true }) as HTMLInputElement;
     const summary = h('p', { class: 'summary', role: 'status' });
@@ -635,7 +755,7 @@ export class App {
           const day = await this.getDay(d);
           if (day) {
             const p = day.photo;
-            entries.push({ date: d, text: day.entry.text, photo: p && p.width && p.height ? { jpeg: p.bytes, width: p.width, height: p.height } : undefined });
+            entries.push({ date: d, text: day.entry.text, photo: p && p.width && p.height ? { jpeg: p.bytes, width: p.width, height: p.height } : undefined, font: day.entry.font });
           }
           progress.textContent = `日記を読み込んでいます… ${++done}/${days.length}`;
         });
@@ -658,6 +778,18 @@ export class App {
           covers.checked ? fetchBytes(`./covers/${COVER_ARTS[set.front].file}`) : Promise.resolve(null),
           covers.checked ? fetchBytes(`./covers/${COVER_ARTS[set.back].file}`) : Promise.resolve(null),
         ]);
+        // 日ごとのフォント（記録の画面で選んだもの）
+        const dayFonts: NonNullable<BuildOptions['dayFonts']> = {};
+        for (const id of new Set(entries.map((e) => e.font).filter((f): f is string => !!f))) {
+          const def = BODY_FONTS.find((f) => f.id === id);
+          if (!def) continue;
+          const extra = def.legacy?.extra;
+          const extraBytes = extra ? await this.loadTitleFont({ id: extra.id, label: extra.label, file: extra.file, note: '' }) : null;
+          dayFonts[id] = {
+            bytes: await this.loadTitleFont(def),
+            legacy: def.legacy ? { map: def.legacy.map, extra: extra && extraBytes ? { bytes: extraBytes, map: extra.map } : undefined } : null,
+          };
+        }
         const art = (key: string, jpeg: Uint8Array | null) => (jpeg ? coverArt(key, jpeg) : undefined);
         const { buildDiaryPdf } = await import('./pdf');
         const { bytes, plan } = await buildDiaryPdf({
@@ -674,6 +806,7 @@ export class App {
           bodyLegacy: bodyDef.legacy
             ? { map: bodyDef.legacy.map, extra: bodyExtra && bodyExtraBytes ? { bytes: bodyExtraBytes, map: bodyExtra.map } : undefined }
             : null,
+          dayFonts,
           subsetWasm,
           coverArt: covers.checked ? { front: art(set.front, frontJpeg), back: art(set.back, backJpeg) } : undefined,
           transformPhoto: brighten.checked ? (b) => brightenJpeg(b, DEFAULT_BRIGHTEN) : undefined,
@@ -726,6 +859,22 @@ export class App {
       ),
     );
   }
+}
+
+/**
+ * 画面で字を補う Noto Sans JP（PDF に埋め込むのと同じファイル）。@font-face にしておくと、
+ * ブラウザは補う字が出てきた時に初めて読む（約5.7MB、一度読めばブラウザのキャッシュに残る）。
+ */
+let notoRegistered = false;
+function notoFamily(): string {
+  if (!notoRegistered && typeof document !== 'undefined') {
+    const url = new URL('./fonts/NotoSansJP-Regular.ttf', document.baseURI).href;
+    const style = document.createElement('style');
+    style.textContent = `@font-face { font-family: 'pd-noto'; src: url('${url}') format('truetype'); font-display: swap; }`;
+    document.head.append(style);
+    notoRegistered = true;
+  }
+  return "'pd-noto'";
 }
 
 async function mapLimit<T>(items: T[], limit: number, fn: (t: T) => Promise<void>) {
