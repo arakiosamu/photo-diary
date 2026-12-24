@@ -6,7 +6,7 @@ import {
 } from './relay';
 import { MAX_GRAPHEMES, graphemeCount, normalizeText } from './text';
 import { processPhoto, brightenJpeg, type ProcessedPhoto } from './image';
-import { CONTENT_W, DIARY, effectiveDpi, mm, TARGET_DPI } from './layout';
+import { CONTENT_W, DIARY, FONT_ASCENT, effectiveDpi, mm, TARGET_DPI } from './layout';
 import { BINDING_LABEL, planPages, PageCountError, type Binding } from './pagination';
 import { COVER_ARTS, COVER_KEYS, COVER_SET, coverArt, type CoverArtSpec } from './coverDesign';
 import { DEFAULT_BRIGHTEN } from './color';
@@ -294,12 +294,26 @@ export class App {
         const text = h('span', { class: 'entry-text' }, excerpt || '（文章なし）');
         if (excerpt) {
           const fontId = this.dayFontOf(d.date) ?? bookFontId;
-          void Promise.all([this.outlineFaceFor(fontId), import('./svgText')]).then(([face, { linesSvg }]) => {
+          void Promise.all([this.outlineFaceFor(fontId), import('./svgText'), import('./wrap')]).then(([face, { linesSvg }, { wrapText }]) => {
             const line = face.sanitize(excerpt);
-            const w = face.width(line, DIARY.textSize) + 2;
-            const svg = linesSvg([line], face, { width: w, height: DIARY.textSize * 1.45 });
-            text.replaceChildren(h('span', { class: 'visually-hidden' }, excerpt));
-            text.insertAdjacentHTML('beforeend', svg.replace('<svg ', `<svg class="excerpt-svg" style="width:${(w / DIARY.textSize).toFixed(2)}em" `));
+            const size = DIARY.textSize;
+            const gap = size * 1.6;
+            let drawnFor = -1;
+            // カードの幅に合わせて折り返す（SVG の 10 単位 = 文字の大きさ 1em）。幅が変わったら描き直す
+            const draw = () => {
+              const px = text.clientWidth;
+              const fontPx = parseFloat(getComputedStyle(text).fontSize) || 16;
+              if (!px || px === drawnFor) return;
+              drawnFor = px;
+              const width = (px / fontPx) * size;
+              const lines = wrapText(line, width, (t) => face.width(t, size), { hang: false });
+              const height = (lines.length - 1) * gap + size * 1.5;
+              const svg = linesSvg(lines, face, { width, height, size, lineGap: gap });
+              text.replaceChildren(h('span', { class: 'visually-hidden' }, excerpt));
+              text.insertAdjacentHTML('beforeend', svg.replace('<svg ', '<svg class="excerpt-svg" '));
+            };
+            draw();
+            if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => requestAnimationFrame(draw)).observe(text);
           }).catch(() => { /* 字形を読めなければ、ふつうの文字のまま */ });
         }
         return h('li', {}, h('a', { href: `#/day/${d.date}` }, h('span', { class: 'entry-date' }, formatJa(d.date)), text));
@@ -388,7 +402,7 @@ export class App {
     const { lines, maxLines } = wrapLikePdf(text, face);
     const box = mm(DIARY.text.h);
     const height = Math.max(box, lines.length * DIARY.lineGap + 6);
-    el.innerHTML = linesSvg(lines, face, { width: mm(CONTENT_W), height, overflowFrom: maxLines, boxLine: lines.length > maxLines ? box : undefined, label: text });
+    el.innerHTML = linesSvg(lines, face, { width: mm(CONTENT_W), height, overflowFrom: maxLines, boxLine: lines.length > maxLines ? DIARY.textSize * FONT_ASCENT + (maxLines - 1) * DIARY.lineGap + (DIARY.lineGap - DIARY.textSize * FONT_ASCENT) / 2 + DIARY.textSize * 0.15 : undefined, label: text });
     return { lines: lines.length, maxLines };
   }
 
