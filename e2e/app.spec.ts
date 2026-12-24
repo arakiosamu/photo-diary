@@ -281,3 +281,40 @@ test('日ごとの文章のフォント: 入力欄は Noto Sans JP のまま、�
   // 表紙の次から日記。8日分（12/10〜16 と 12/21）の最後が 12/21
   expect(xo(1 + 7)).toBeGreaterThan(xo(1));
 });
+
+test('スマホの幅（360px）: 一覧のカードの文章はカードの幅で折り返し、記録画面のプレビューも枠の幅に収まる', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  const gas = new GasSandbox();
+  const relay = new RelayClient({ url: RELAY_URL, token: gas.token }, gas.fetch);
+  const long = '今日は朝から雪が降っていて、駅までの道で子どもたちが小さな雪だるまをいくつも作っていた。帰りにパン屋で温かいスープを買った。';
+  await relay.saveDay({ date: '2026-12-20', text: long, font: null });
+  await relay.saveDay({ date: '2026-12-21', text: 'きょうは あさから ゆきが ふって、えきまで あるいて いった。かえりに パンを かった。', font: 'amayadori' });
+  await relay.saveDay({ date: '2026-12-22', text: Array.from({ length: 12 }, (_, i) => `${i + 1}行目の文章`).join('\n'), font: 'aiko' });
+  await setupMocks(page, gas);
+  await page.goto('./#/');
+  for (const d of ['20', '21']) {
+    const card = page.locator('.entry-list li').filter({ hasText: `2026年12月${d}日` });
+    const svg = card.locator('.entry-text svg');
+    await expect(svg.locator('use').first()).toBeAttached({ timeout: 30_000 });
+    // 2行以上に折り返し、カードの中に収まる
+    await expect.poll(() => svg.locator('g').count()).toBeGreaterThan(1);
+    const [cardBox, svgBox] = [await card.boundingBox(), await svg.boundingBox()];
+    expect(svgBox!.x + svgBox!.width).toBeLessThanOrEqual(cardBox!.x + cardBox!.width);
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+  await page.locator('.entry-list').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `${SHOTS}/12-list-wrap-360.png`, fullPage: true });
+
+  // 記録画面のプレビュー: 長い文章も改行の多い文章も、PDF と同じ行で折り返して枠の幅に収まる
+  for (const [d, minLines] of [['20', 2], ['22', 12]] as const) {
+    await page.goto(`./#/day/2026-12-${d}`);
+    const svg = page.locator('.text-preview svg');
+    await expect(svg.locator('use').first()).toBeAttached({ timeout: 30_000 });
+    await expect.poll(() => svg.locator('g').count()).toBeGreaterThanOrEqual(minLines);
+    const [boxB, svgB] = [await page.locator('.text-preview').boundingBox(), await svg.boundingBox()];
+    expect(svgB!.x + svgB!.width).toBeLessThanOrEqual(boxB!.x + boxB!.width);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+    await page.locator('.text-preview').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `${SHOTS}/13-preview-360-${d}.png` });
+  }
+});

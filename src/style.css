@@ -159,5 +159,8 @@ textarea:focus, input:focus, select:focus { outline: 2px solid var(--accent); ou
 .text-preview svg { display: block; width: 100%; height: auto; }
 .text-preview svg .over { fill: #c0392b; opacity: 0.75; }
 .text-preview svg .box-line { stroke: #c0392b; stroke-dasharray: 4 3; stroke-width: 0.8; }
-.entry-text { overflow: hidden; }
-.entry-text .excerpt-svg { height: 1.45em; max-width: none; vertical-align: middle; }
+.entry-text.entry-text { display: block; -webkit-line-clamp: unset; overflow: visible; min-width: 0; }
+.entry-text .excerpt-svg { display: block; width: 100%; height: auto; }
+
+/* 右下の「今日を書く」に最後のカードが隠れないように */
+.entry-list { margin-bottom: 88px; }
