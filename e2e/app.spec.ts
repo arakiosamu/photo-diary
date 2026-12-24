@@ -301,6 +301,10 @@ test('スマホの幅（360px）: 一覧のカードの文章はカードの幅�
     const [cardBox, svgBox] = [await card.boundingBox(), await svg.boundingBox()];
     expect(svgBox!.x + svgBox!.width).toBeLessThanOrEqual(cardBox!.x + cardBox!.width);
   }
+  // 改行はそのまま改行する（説明欄の先頭40字 = 「1行目の文章」〜「6行目の文」の6行）
+  const multi = page.locator('.entry-list li').filter({ hasText: '2026年12月22日' }).locator('.entry-text svg');
+  await expect(multi.locator('use').first()).toBeAttached({ timeout: 30_000 });
+  await expect.poll(() => multi.locator('g').count()).toBe(6);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
   await page.locator('.entry-list').scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${SHOTS}/12-list-wrap-360.png`, fullPage: true });
@@ -317,4 +321,8 @@ test('スマホの幅（360px）: 一覧のカードの文章はカードの幅�
     await page.locator('.text-preview').scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${SHOTS}/13-preview-360-${d}.png` });
   }
+  // 空の行もそのまま（入力中のプレビュー）
+  await page.locator('#diary-text').fill('一行目\n\n三行目');
+  await expect.poll(() => page.locator('.text-preview svg g').count()).toBe(3);
+  await expect.poll(() => page.locator('.text-preview svg g').nth(1).locator('use').count()).toBe(0);
 });

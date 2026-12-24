@@ -290,7 +290,8 @@ export class App {
       { class: 'entry-list' },
       ...monthEntries.map((d) => {
         // 文章の先頭は、その日のフォント（選んでいなければ本の本文フォント）で、PDF と同じ字形で描く
-        const excerpt = d.excerpt.replace(/\n/g, ' ');
+        // 改行はそのまま（中継は説明欄に文章の先頭40字を改行ごと入れている）。末尾の改行だけ落とす
+        const excerpt = normalizeText(d.excerpt).replace(/\n+$/, '');
         const text = h('span', { class: 'entry-text' }, excerpt || '（文章なし）');
         if (excerpt) {
           const fontId = this.dayFontOf(d.date) ?? bookFontId;
@@ -307,6 +308,7 @@ export class App {
               drawnFor = px;
               const width = (px / fontPx) * size;
               const lines = wrapText(line, width, (t) => face.width(t, size), { hang: false });
+              while (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
               const height = (lines.length - 1) * gap + size * 1.5;
               const svg = linesSvg(lines, face, { width, height, size, lineGap: gap });
               text.replaceChildren(h('span', { class: 'visually-hidden' }, excerpt));
