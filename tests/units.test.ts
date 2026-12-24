@@ -5,7 +5,7 @@ import { readJpegOrientation, orientationTransform, swapsDimensions } from '../s
 import { planPages, satisfiesRule, PageCountError } from '../src/pagination';
 import { wrapText } from '../src/wrap';
 import { brightenLut, applyLut } from '../src/color';
-import { effectiveDpi, MAX_LONG_EDGE, TARGET_DPI, PAGE_W, PAGE_H, mm } from '../src/layout';
+import { CONTENT_W, DIARY, contentLeft, effectiveDpi, fitPhoto, MAX_LONG_EDGE, TARGET_DPI, PAGE_W, PAGE_H, mm } from '../src/layout';
 import { targetSize } from '../src/image';
 import { loadConfig } from '../src/config';
 
@@ -148,7 +148,22 @@ describe('解像度とレイアウト', () => {
     expect(PAGE_W).toBeCloseTo(mm(154), 5);
     expect(PAGE_H).toBeCloseTo(mm(216), 5);
   });
-  it('長辺 2400px に縮小すれば、どの縦横比でも写真枠で 350dpi 以上', () => {
+  it('余白はノド18・小口12mm。本文の奇数ページはノドが左、偶数ページはノドが右', () => {
+    expect(CONTENT_W).toBe(118);
+    expect(contentLeft(1)).toBe(18);
+    expect(contentLeft(2)).toBe(12);
+    expect(contentLeft(3)).toBe(18);
+    expect(DIARY.photo).toMatchObject({ w: 118, h: 118 });
+    expect(DIARY.text.y + DIARY.text.h).toBe(210 - 14);
+  });
+  it('写真枠 118x118mm に縦横比を保って収める（contain）', () => {
+    for (const [w, h] of [[2400, 1800], [1800, 2400], [2400, 2400], [2400, 1000]]) {
+      const f = fitPhoto(w, h);
+      expect(f.width / f.height).toBeCloseTo(w / h, 6);
+      expect(Math.max(f.width, f.height)).toBeCloseTo(mm(118), 6);
+    }
+  });
+  it('長辺 2400px に縮小すれば、どの縦横比でも写真枠で 300dpi 以上', () => {
     for (const [w, h] of [[4000, 3000], [3000, 4000], [4000, 4000], [6000, 2000], [2000, 6000], [4032, 1816]]) {
       const t = targetSize(w, h);
       expect(Math.max(t.width, t.height)).toBe(MAX_LONG_EDGE);

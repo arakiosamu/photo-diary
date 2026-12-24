@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { PDFDocument, PDFName, PDFArray, PDFNumber } from 'pdf-lib';
 import { buildDiaryPdf, layoutText, sanitizeForFont } from '../src/pdf';
 import { pdfFontFace } from '../src/textface';
-import { PAGE_H, PAGE_W, mm, DIARY } from '../src/layout';
+import { CONTENT_W, PAGE_H, PAGE_W, maxTextLines, mm } from '../src/layout';
 import { COVER_ARTS, coverArt } from '../src/coverDesign';
 import { sampleEntries } from '../scripts/sample-data';
 import type { PrintEntry } from '../src/types';
@@ -60,15 +60,34 @@ describe('PDF 書き出し', () => {
     expect(sanitizeForFont('a\nb', has)).toBe('a\nb');
   });
 
-  it('改行だらけの200字でも本文枠に収める', async () => {
+  it('文章は縮めない（10pt・行送り17pt）。枠は8行で、あふれは知らせる', async () => {
     const doc = await PDFDocument.create();
     const fontkit = (await import('@pdf-lib/fontkit')).default;
     doc.registerFontkit(fontkit);
     const f = await doc.embedFont(font, { subset: true });
-    const worst = Array.from({ length: 100 }, () => 'あ').join('\n');
-    const t = layoutText(worst, pdfFontFace(f));
-    expect(t.lines.length * t.lineGap).toBeLessThanOrEqual(mm(DIARY.text.h) + 0.01);
-    const normal = layoutText('あ'.repeat(200), pdfFontFace(f));
-    expect(normal.size).toBe(DIARY.textSize);
+    const face = pdfFontFace(f);
+    expect(maxTextLines()).toBe(8);
+    const normal = layoutText('あ'.repeat(200), face);
+    expect(normal).toMatchObject({ size: 10, lineGap: 17, overflow: false });
+    expect(normal.lines.length).toBeLessThanOrEqual(7);
+    // 行は枠の幅（118mm）の内側に収まる（句読点もぶら下げない）
+    for (const l of layoutText('あ。'.repeat(100), face).lines) expect(face.width(l, 10)).toBeLessThanOrEqual(mm(CONTENT_W) + 0.01);
+    expect(layoutText(Array.from({ length: 8 }, () => 'あ').join('\n'), face).overflow).toBe(false);
+    const many = layoutText(Array.from({ length: 12 }, () => 'あ').join('\n'), face);
+    expect(many).toMatchObject({ overflow: true, maxLines: 8, size: 10 });
+    expect(many.lines).toHaveLength(12);
+  }, 60_000);
+
+  it('あふれた日と印刷面積率の見積もりを返す。ページ番号は本文の1ページ目から', async () => {
+    const entries: PrintEntry[] = [
+      { date: '2026-12-10', text: 'ふつうの日。' },
+      { date: '2026-12-11', text: Array.from({ length: 12 }, (_, i) => `${i + 1}行目`).join('\n') },
+    ];
+    const { report, bytes } = await buildDiaryPdf({ ...base, entries, binding: 'saddle', covers: false });
+    expect(report.overflow).toEqual([{ date: '2026-12-11', lines: 12, maxLines: 8 }]);
+    expect(report.areaRatio).toBeGreaterThan(0);
+    expect(report.areaRatio).toBeLessThan(0.5);
+    const doc = await PDFDocument.load(bytes);
+    expect(doc.getPageCount()).toBe(4);
   }, 60_000);
 });

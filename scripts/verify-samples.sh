@@ -5,10 +5,11 @@ cd "$(dirname "$0")/.."
 PY=${PYTHON:-python3}
 npx tsx scripts/make-sample-pdf.ts
 status=0
-for f in artifacts/sample-set*.pdf artifacts/cover-*.pdf artifacts/font-*.pdf; do
+for f in artifacts/sample-30days.pdf artifacts/sample-set*.pdf artifacts/cover-*.pdf artifacts/font-*.pdf; do
   $PY scripts/check_pdf.py "$f" --binding perfect --covers || status=1
 done
 $PY scripts/check_pdf.py artifacts/sample-saddle.pdf --binding saddle || status=1
+$PY scripts/check_pdf.py artifacts/sample-overflow.pdf --binding saddle || status=1
 for f in artifacts/body-*.pdf; do
   $PY scripts/check_pdf.py "$f" --binding saddle || status=1
 done

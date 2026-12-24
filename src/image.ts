@@ -61,7 +61,7 @@ function toJpeg(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {
 
 /**
  * 選んだ写真を、向きを直して縮小した JPEG にする。
- * 長辺 2400px（写真枠 118x114mm で 500dpi 以上）を上限に、元が小さければそのまま。
+ * 長辺 2400px（写真枠 118x118mm で 500dpi 以上）を上限に、元が小さければそのまま。
  */
 export async function processPhoto(file: Blob): Promise<ProcessedPhoto> {
   const head = new Uint8Array(await file.slice(0, 256 * 1024).arrayBuffer());

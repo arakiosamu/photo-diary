@@ -10,11 +10,12 @@ const NO_LINE_END = new Set(Array.from('([{（〔［｛〈《「『【〘〖‘�
 /**
  * 文章を指定幅で折り返す。日本語は1文字ごとに折り返せる。
  * 英数字の連続（単語）はなるべく分けない。禁則は1文字の追い出し・追い込みで処理する。
+ * hang=false なら追い込み（句読点のぶら下げ）をせず、行は必ず maxWidth の内側に収める（PDF の本文。余白にかけない）。
  */
-export function wrapText(text: string, maxWidth: number, measure: (s: string) => number): string[] {
+export function wrapText(text: string, maxWidth: number, measure: (s: string) => number, opts: { hang?: boolean } = {}): string[] {
   const lines: string[] = [];
   for (const para of text.split('\n')) {
-    lines.push(...wrapParagraph(para, maxWidth, measure));
+    lines.push(...wrapParagraph(para, maxWidth, measure, opts.hang ?? true));
   }
   return lines;
 }
@@ -34,7 +35,7 @@ function tokenize(para: string): string[] {
   return tokens;
 }
 
-function wrapParagraph(para: string, maxWidth: number, measure: (s: string) => number): string[] {
+function wrapParagraph(para: string, maxWidth: number, measure: (s: string) => number, hang: boolean): string[] {
   if (para === '') return [''];
   const tokens = tokenize(para);
   const lines: string[][] = [];
@@ -48,7 +49,7 @@ function wrapParagraph(para: string, maxWidth: number, measure: (s: string) => n
         lines.push(cur); cur = []; width = 0;
         continue;
       }
-      if (NO_LINE_START.has(tok) && width + w <= maxWidth * 1.08) {
+      if (hang && NO_LINE_START.has(tok) && width + w <= maxWidth * 1.08) {
         // 追い込み（ぶら下げ）: 少しはみ出しても同じ行に入れる
         cur.push(tok); width += w;
         continue;

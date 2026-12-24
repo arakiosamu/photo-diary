@@ -17,7 +17,10 @@ PAGE_W, PAGE_H = 154 * MM, 216 * MM
 BLEED = 3 * MM
 SAFE = 3 * MM  # 裁断線の内側3mm
 TOL = 0.05 * MM
-MIN_DPI = 350
+MIN_DPI = 300  # 依頼: 写真は印刷サイズで 300dpi 以上
+# 本文の余白（仕上がり 148x210mm に対して mm）。左綴じ: 本文の奇数ページはノドが左、偶数ページはノドが右
+GUTTER, FORE, TOP, BOTTOM = 18, 12, 12, 14
+TRIM_W, TRIM_H = 148, 210
 
 errors: list[str] = []
 warnings: list[str] = []
@@ -231,6 +234,89 @@ def check_outlined_glyphs(reader: PdfReader) -> None:
         notes.append(f"アウトラインにした字: {count}字すべて安全域の中")
 
 
+def form_placements(reader: PdfReader):
+    """アウトラインにした字（Form XObject）の外接矩形（ページ番号, (x0, y0, x1, y1) pt）"""
+    for i, page in enumerate(reader.pages, 1):
+        xobjs = page.get("/Resources", {}).get("/XObject", {})
+        if not xobjs:
+            continue
+        content = ContentStream(page.get_contents(), reader)
+        ctm = [1, 0, 0, 1, 0, 0]
+        stack = []
+        for operands, op in content.operations:
+            if op == b"q":
+                stack.append(ctm)
+            elif op == b"Q":
+                ctm = stack.pop()
+            elif op == b"cm":
+                ctm = mat_mul([float(v) for v in operands], ctm)
+            elif op == b"Do":
+                xo = xobjs[operands[0]].get_object()
+                if xo.get("/Subtype") != "/Form":
+                    continue
+                bx0, by0, bx1, by1 = (float(v) for v in xo["/BBox"])
+                m = [float(v) for v in xo.get("/Matrix", [1, 0, 0, 1, 0, 0])]
+                t = mat_mul(m, ctm)
+                pts = [(bx0, by0), (bx1, by0), (bx0, by1), (bx1, by1)]
+                xs = [t[0] * x + t[2] * y + t[4] for x, y in pts]
+                ys = [t[1] * x + t[3] * y + t[5] for x, y in pts]
+                yield i, (min(xs), min(ys), max(xs), max(ys))
+
+
+def text_words(path: str):
+    """pdftotext -bbox の語（ページ番号, 文字, (x0, y0, x1, y1) pt、PDF と同じく下が原点）"""
+    html = run("pdftotext", "-bbox", path, "-")
+    page = 0
+    for line in html.splitlines():
+        if "<page " in line:
+            page += 1
+            continue
+        m = re.search(r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">(.*)</word>', line)
+        if m:
+            x0, y0, x1, y1 = (float(m.group(k)) for k in range(1, 5))
+            yield page, m.group(5), (x0, PAGE_H - y1, x1, PAGE_H - y0)
+
+
+def check_margins(path: str, reader: PdfReader, covers: bool) -> None:
+    """本文ページの写真・文字が余白（ノド18・小口12・天12・地14mm）の内側にあるか。
+    ページ番号（数字だけの語）は地の余白の中（安全域の内側）に置く。奇数ページはノドが左、偶数ページはノドが右。"""
+    n = len(reader.pages)
+    first = 2 if covers else 1
+    last = n - 1 if covers else n
+    items: dict[int, list] = {}
+    for i, name, w, h, box, xo in image_placements(reader):
+        items.setdefault(i, []).append(("写真", None, box))
+    for i, box in form_placements(reader):
+        items.setdefault(i, []).append(("字", None, box))
+    for i, word, box in text_words(path):
+        items.setdefault(i, []).append(("文字", word, box))
+    checked = {1: 0, 0: 0}
+    folios = 0
+    for i in range(first, last + 1):
+        body = i - first + 1
+        left = GUTTER if body % 2 == 1 else FORE
+        right = TRIM_W - (FORE if body % 2 == 1 else GUTTER)
+        cx0, cx1 = BLEED + left * MM, BLEED + right * MM
+        top = PAGE_H - BLEED - TOP * MM
+        bottom = BLEED + BOTTOM * MM
+        page_items = items.get(i, [])
+        if page_items:
+            checked[body % 2] += 1
+        for kind, word, (x0, y0, x1, y1) in page_items:
+            label = f"「{word}」" if word else ""
+            if x0 < cx0 - TOL or x1 > cx1 + TOL:
+                side = "奇数" if body % 2 == 1 else "偶数"
+                fail(f"p{i}（本文{body}・{side}）: {kind}{label} が左右の余白（ノド{GUTTER}・小口{FORE}mm）にかかる x={(x0 - BLEED) / MM:.1f}〜{(x1 - BLEED) / MM:.1f}mm")
+            if word is not None and re.fullmatch(r"\d+", word) and y1 <= bottom + TOL:
+                folios += 1
+                if y0 < BLEED + SAFE - TOL:
+                    fail(f"p{i}: ページ番号「{word}」が安全域の外")
+                continue
+            if y1 > top + TOL or y0 < bottom - TOL:
+                fail(f"p{i}（本文{body}）: {kind}{label} が天{TOP}・地{BOTTOM}mm の余白にかかる y={(PAGE_H - BLEED - y1) / MM:.1f}〜{(PAGE_H - BLEED - y0) / MM:.1f}mm（上から）")
+    notes.append(f"本文の余白: 奇数ページ{checked[1]}・偶数ページ{checked[0]}ページの写真と文字がすべて余白の内側（奇数はノド左18mm、偶数はノド右18mm、天12・地14mm）。ページ番号{folios}個は地の余白の中")
+
+
 def check_no_transparency(reader: PdfReader) -> None:
     for i, page in enumerate(reader.pages, 1):
         gs = page.get("/Resources", {}).get("/ExtGState", {})
@@ -268,6 +354,7 @@ def main() -> int:
     check_pdfimages(args.pdf, pages, args.covers)
     check_text_safe_area(args.pdf, pages)
     check_outlined_glyphs(reader)
+    check_margins(args.pdf, reader, args.covers)
     check_no_transparency(reader)
 
     print(f"== {args.pdf} ({args.binding}{', 表紙あり' if args.covers else ''})")

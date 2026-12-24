@@ -21,24 +21,45 @@ export function trimTopLeftToPdf(xMm: number, yMm: number): { x: number; y: numb
   return { x: mm(BLEED_MM + xMm), y: PAGE_H - mm(BLEED_MM + yMm) };
 }
 
-/** 日記ページのレイアウト（仕上がり座標・mm）。 */
+/**
+ * 日記ページのレイアウト（仕上がり 148x210mm に対する座標・mm、上から）。
+ * 余白はノド18・小口12・天12・地14mm。左綴じなので、本文の奇数ページはノドが左、偶数ページはノドが右。
+ * 写真・文字はこの余白の内側に、ページ番号は地の余白に置く。
+ * 文字の上下は、フォントの字面の外側（Noto Sans JP の ascent 1.16em・descent 0.288em）まで余白の内側に収める。
+ */
+export const MARGIN = { gutter: 18, fore: 12, top: 12, bottom: 14 };
+export const CONTENT_W = TRIM_W_MM - MARGIN.gutter - MARGIN.fore; // 118mm
+export const FONT_ASCENT = 1.16;
+export const FONT_DESCENT = 0.288;
+
 export const DIARY = {
-  marginX: 15,
-  dateTop: 14,
   dateSize: 11, // pt
-  photo: { x: 15, y: 24, w: 118, h: 114 },
-  text: { x: 15, y: 145, w: 118, h: 44 },
-  textSize: 10, // pt（あふれる時は小さくする）
-  minTextSize: 7,
-  lineHeight: 1.7,
-  folioBaseline: 200, // ノンブルのベースライン位置（上から）
+  /** 日付のベースライン（上から）。字面の上端が天の余白（12mm）にかからない位置 */
+  dateBaseline: 17,
+  photo: { y: 20, w: 118, h: 118 },
+  /** 文章の枠（上から143mm〜地の余白の手前196mm）。10pt・行送り17pt。入らない時は縮めず、書き出し前に知らせる */
+  text: { y: 143, h: 53 },
+  textSize: 10, // pt
+  lineGap: 17, // pt
+  folioBaseline: 203, // ページ番号のベースライン（上から。地の余白 196〜210mm の中）
   folioSize: 7.5,
 };
 
-/** 印刷で求める写真の実効解像度。 */
-export const TARGET_DPI = 350;
+/** 本文の何ページ目か（1から）で、内容の左端（仕上がりの左端から mm）を返す。奇数はノドが左。 */
+export function contentLeft(bodyPage: number): number {
+  return bodyPage % 2 === 1 ? MARGIN.gutter : MARGIN.fore;
+}
 
-/** 写真を写真枠に収めた時の描画サイズ（pt）。 */
+/** 文章の枠に入る行数（10pt・行送り17pt。1行目の字面の上端から最終行の字面の下端まで） */
+export function maxTextLines(size = DIARY.textSize, gap = DIARY.lineGap): number {
+  const box = mm(DIARY.text.h);
+  return Math.floor((box - size * (FONT_ASCENT + FONT_DESCENT)) / gap) + 1;
+}
+
+/** 印刷で求める写真の実効解像度（依頼: 印刷サイズで 300dpi 以上）。 */
+export const TARGET_DPI = 300;
+
+/** 写真を写真枠に収めた時の描画サイズ（pt）。縦横比を保ち、切り抜かない（contain）。 */
 export function fitPhoto(pxW: number, pxH: number, boxWmm = DIARY.photo.w, boxHmm = DIARY.photo.h) {
   const bw = mm(boxWmm);
   const bh = mm(boxHmm);
@@ -52,5 +73,5 @@ export function effectiveDpi(pxW: number, pxH: number): number {
   return pxW / (width / 72);
 }
 
-/** 縮小時の長辺の画素数。どの縦横比でも写真枠で 350dpi を十分に超える。 */
+/** 縮小時の長辺の画素数。どの縦横比でも写真枠（118mm）で 500dpi 以上になる。 */
 export const MAX_LONG_EDGE = 2400;
