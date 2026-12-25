@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { RELAY_VERSION, THUMBS_VERSION, RelayClient, RelayError, checkRelayUrl, clearRelaySettings, loadRelaySettings, saveRelaySettings } from '../src/relay';
+import { RELAY_VERSION, TEXTS_VERSION, cardExcerpt, excerptMaybeCut, excerptOf, THUMBS_VERSION, RelayClient, RelayError, checkRelayUrl, clearRelaySettings, loadRelaySettings, saveRelaySettings } from '../src/relay';
 import { readJpegSize } from '../src/exif';
 import { GasSandbox } from './gasSandbox';
 
@@ -20,7 +20,8 @@ function tinyJpeg(w: number, h: number, tag = 0): Blob {
 describe('中継（gas/Code.gs）を通した保存と読み込み', () => {
   it('ping で版を返す。合言葉が違えば unauthorized', async () => {
     const { relay, gas } = setup();
-    expect(await relay.ping()).toBe(THUMBS_VERSION);
+    expect(await relay.ping()).toBe(TEXTS_VERSION);
+    expect(TEXTS_VERSION).toBeGreaterThan(THUMBS_VERSION);
     expect(THUMBS_VERSION).toBeGreaterThan(RELAY_VERSION);
     const wrong = new RelayClient({ url: URL_, token: 'wrong' }, gas.fetch);
     await expect(wrong.ping()).rejects.toMatchObject({ code: 'unauthorized' });
@@ -51,7 +52,7 @@ describe('中継（gas/Code.gs）を通した保存と読み込み', () => {
 
     const days = await relay.listDays();
     expect([...days.keys()]).toEqual(['2026-12-23']);
-    expect(days.get('2026-12-23')).toMatchObject({ hasPhoto: true, excerpt: text.slice(0, 40) });
+    expect(days.get('2026-12-23')).toMatchObject({ hasPhoto: true, excerpt: text });
 
     const day = await relay.getDay('2026-12-23');
     expect(day!.entry.text).toBe(text);
@@ -169,5 +170,48 @@ describe('日ごとのフォントの保存', () => {
     expect((await relay.getDay('2026-12-05'))!.entry.font).toBeUndefined();
     expect((await relay.listDays()).get('2026-12-05')!.font).toBeUndefined();
     expect((await relay.listDays()).get('2026-12-05')!.excerpt).toBe('b');
+  });
+});
+
+describe('一覧のカードの文章（100字まで、中継 version 4）', () => {
+  it('説明欄に文章の先頭101字（Unicode の1字ずつ）を入れ、フォントは区切りのあとのまま', async () => {
+    const { gas, relay } = setup();
+    const text = 'あ😀'.repeat(60) + 'おわり';
+    await relay.saveDay({ date: '2026-12-01', text, font: 'aiko' });
+    const [head, font] = gas.file('2026-12-01.json')!.description!.split('\u001f');
+    expect(Array.from(head)).toHaveLength(101);
+    expect(head).toBe(Array.from(text).slice(0, 101).join(''));
+    expect(font).toBe('aiko');
+    const day = (await relay.listDays()).get('2026-12-01')!;
+    expect(day).toMatchObject({ excerpt: head, font: 'aiko' });
+    expect(excerptOf(text)).toBe(head);
+  });
+
+  it('カードには100字まで。超える分は「…」。先頭（101字）からでも全体からでも同じ。改行はそのまま', () => {
+    const long = '一行目\n' + 'い'.repeat(150);
+    expect(cardExcerpt(long)).toBe('一行目\n' + 'い'.repeat(96) + '…');
+    expect(cardExcerpt(excerptOf(long))).toBe(cardExcerpt(long));
+    const just = 'う'.repeat(100);
+    expect(cardExcerpt(just)).toBe(just);
+    expect(cardExcerpt(excerptOf(just))).toBe(just);
+    expect(cardExcerpt('短い\n\n')).toBe('短い');
+    // 絵文字の組は途中で切らない
+    expect(cardExcerpt('え'.repeat(99) + '👨‍👩‍👧' + 'お')).toBe('え'.repeat(99) + '…');
+  });
+
+  it('前の版の中継の40字の先頭は、続きがあるかもしれないとわかる。texts で文章の全体を読める（写真は読まない）', async () => {
+    const { gas, relay } = setup();
+    const text = 'か'.repeat(120);
+    await relay.saveDay({ date: '2026-12-02', text });
+    await relay.saveDay({ date: '2026-12-03', text: '短い日' });
+    // 前の版が書いた説明欄（40字）にする
+    gas.file('2026-12-02.json')!.description = text.slice(0, 40);
+    const days = await relay.listDays();
+    expect(excerptMaybeCut(days.get('2026-12-02')!.excerpt)).toBe(true);
+    expect(excerptMaybeCut(days.get('2026-12-03')!.excerpt)).toBe(false);
+    const got = await relay.texts(['2026-12-02', '2026-12-03', '2026-12-04']);
+    expect(got.get('2026-12-02')).toBe(text);
+    expect(got.get('2026-12-03')).toBe('短い日');
+    expect(got.get('2026-12-04')).toBeNull();
   });
 });

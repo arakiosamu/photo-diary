@@ -36,9 +36,9 @@
 6. 表示される「ウェブアプリ」の URL（`https://script.google.com/macros/s/…/exec`）を控えます。
 7. 公開したページを開くと、最初に設定の画面が出ます。「中継の URL」と「合言葉」を入れて「確かめて保存」を押します。URL と合言葉はその端末（ブラウザの localStorage）にだけ保存されます。あとから右上の「設定」で変えられます。
 
-**中継のコードを変えた時**（このリポジトリの `gas/Code.gs` が新しくなった時など）は、Apps Script に貼り直して保存し、「デプロイ」→「**デプロイを管理**」→ 鉛筆のボタン → バージョンを「**新バージョン**」にして「デプロイ」します。こうすると URL は変わりません（「新しいデプロイ」を作ると URL が変わります）。ページは中継の版（version）を確かめ、古ければ画面でデプロイし直すよう知らせます。今の版は version 3 です（カレンダーの写真と、一覧のその日のフォント）。version 2 のままでも使えますが、この2つは出ません。
+**中継のコードを変えた時**（このリポジトリの `gas/Code.gs` が新しくなった時など）は、Apps Script に貼り直して保存し、「デプロイ」→「**デプロイを管理**」→ 鉛筆のボタン → バージョンを「**新バージョン**」にして「デプロイ」します。こうすると URL は変わりません（「新しいデプロイ」を作ると URL が変わります）。ページは中継の版（version）を確かめ、古ければ画面でデプロイし直すよう知らせます。今の版は version 4 です（version 3 でカレンダーの写真と一覧のその日のフォント、version 4 で一覧の文章を100字まで）。古い版のままでも使えますが、version 2 ではカレンダーの写真と一覧のフォントは出ません。version 3 までは、一覧の文章を100字まで出すために、40字で切れている日を1日ずつ写真ごと読みます（version 4 なら文章だけを1回で読みます）。
 
-中継とのやりとり: デプロイの URL に POST し、`Content-Type` は `text/plain;charset=utf-8`（CORS のプリフライトを避けるため）、本文は JSON の `{token, action, ...}` です。action は `ping`・`list`・`get`・`save`・`delete`・`thumbs`（version 3 から）で、返事は `{ok, error?, ...}` です（詳しくは `gas/Code.gs` と `src/relay.ts`）。
+中継とのやりとり: デプロイの URL に POST し、`Content-Type` は `text/plain;charset=utf-8`（CORS のプリフライトを避けるため）、本文は JSON の `{token, action, ...}` です。action は `ping`・`list`・`get`・`save`・`delete`・`thumbs`（version 3 から）・`texts`（version 4 から）で、返事は `{ok, error?, ...}` です（詳しくは `gas/Code.gs` と `src/relay.ts`）。
 
 ## GitHub Pages で公開する
 
