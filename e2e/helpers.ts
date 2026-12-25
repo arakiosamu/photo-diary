@@ -13,12 +13,13 @@ const CORS = { 'Access-Control-Allow-Origin': '*' };
  * withSettings なら、中継の URL と合言葉を端末に保存した状態で始める。
  */
 export async function setupMocks(page: Page, gas: GasSandbox, opts: { withSettings?: boolean } = {}) {
-  const stats = { inFlight: 0, maxInFlight: 0 };
+  const stats = { inFlight: 0, maxInFlight: 0, actions: [] as string[] };
   await page.route('**/config.json', (r) => r.fulfill({ status: 404, body: '' }));
   await page.route((u) => u.href.startsWith(RELAY_URL), async (route) => {
     const req = route.request();
     if (req.method() !== 'POST') return route.fulfill({ status: 405, body: '' });
     if (!(req.headers()['content-type'] ?? '').startsWith('text/plain')) return route.fulfill({ status: 415, headers: CORS, body: '' });
+    try { stats.actions.push(String(JSON.parse(req.postData() ?? '{}').action)); } catch { /* 数えない */ }
     stats.maxInFlight = Math.max(stats.maxInFlight, ++stats.inFlight);
     // 中継は1回に1秒近くかかることがある。少し待って、同時に送る数を数えられるようにする
     await new Promise((r) => setTimeout(r, 30));

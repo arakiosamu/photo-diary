@@ -326,10 +326,10 @@ test('スマホの幅（360px）: 一覧のカードの文章はカードの幅�
     const [cardBox, svgBox] = [await card.boundingBox(), await svg.boundingBox()];
     expect(svgBox!.x + svgBox!.width).toBeLessThanOrEqual(cardBox!.x + cardBox!.width);
   }
-  // 改行はそのまま改行する（説明欄の先頭40字 = 「1行目の文章」〜「6行目の文」の6行）
+  // 改行はそのまま改行する（「1行目の文章」〜「12行目の文章」は100字以内なので、12行とも出る）
   const multi = page.locator('.entry-list li').filter({ hasText: '2026年12月22日' }).locator('.entry-text svg');
   await expect(multi.locator('use').first()).toBeAttached({ timeout: 30_000 });
-  await expect.poll(() => multi.locator('g').count()).toBe(6);
+  await expect.poll(() => multi.locator('g').count()).toBe(12);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
   await page.locator('.entry-list').scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${SHOTS}/12-list-wrap-360.png`, fullPage: true });
@@ -457,4 +457,42 @@ test('入力欄で改行とスペースを薄い記号で見せる（Android Chr
   await expect(save).toBeEnabled();
   await ta.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${SHOTS}/14-whitespace-marks-${browserName}.png` });
+});
+
+test('一覧のカードは文章を100字まで（超える分は「…」）。前の版の中継で40字で切れた日も、表示中の月の分だけ文章を読んで補う', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  const gas = new GasSandbox();
+  const relay = new RelayClient({ url: RELAY_URL, token: gas.token }, gas.fetch);
+  const long = 'ハゲタカのえじきとナンジャモンジャを友達とやった。\nナンジャモンジャで色とりどりの生き物に名前を付けるのが楽しくて、みんなで大笑いした。次はもっと大人数で遊びたい。帰りにケーキを買って、家でゆっくり食べた。とてもおいしかった。';
+  expect(Array.from(long).length).toBeGreaterThan(100);
+  const old = '朝から雪。駅までの道で、子どもたちが小さな雪だるまを作っていた。帰りに見たら、だいぶ溶けて小さくなっていたけれど、まだちゃんと立っていた。夜はあたたかいスープ。';
+  await relay.saveDay({ date: '2026-12-20', text: long, font: null });
+  await relay.saveDay({ date: '2026-12-21', text: old, font: 'amayadori' });
+  await relay.saveDay({ date: '2026-12-22', text: '短い日。', font: null });
+  await relay.saveDay({ date: '2026-11-30', text: 'あ'.repeat(120), font: null });
+  // 12月21日と11月30日は、前の版の中継が書いた説明欄（先頭40字）にする
+  gas.file('2026-12-21.json')!.description = `${old.slice(0, 40)}\u001famayadori`;
+  gas.file('2026-11-30.json')!.description = 'あ'.repeat(40);
+  const stats = await setupMocks(page, gas);
+  await page.goto('./#/calendar');
+  const card = (d: string) => page.locator('.entry-list li').filter({ hasText: `2026年12月${d}日` }).locator('.entry-text');
+  const hidden = (d: string) => card(d).locator('.visually-hidden');
+  // 100字まで、超える分は「…」。改行はそのまま
+  const head100 = `${Array.from(long).slice(0, 100).join('')}…`;
+  await expect(hidden('20')).toHaveText(head100, { timeout: 30_000 });
+  // 40字で切れていた日も、文章を読んで補う（この日は100字以内なので全部。フォントはその日のまま）
+  expect(Array.from(old).length).toBeLessThanOrEqual(100);
+  await expect(hidden('21')).toHaveText(old, { timeout: 30_000 });
+  await expect(hidden('22')).toHaveText('短い日。');
+  // 文章は1回の texts でまとめて読み、写真つきの get はしない。表示中でない月（11月）の日は読まない
+  expect(stats.actions.filter((a) => a === 'texts')).toHaveLength(1);
+  expect(stats.actions).not.toContain('get');
+  // カードの幅で折り返し、改行で行が変わる
+  const svg = card('20').locator('svg');
+  await expect.poll(() => svg.locator('g').count()).toBeGreaterThanOrEqual(4);
+  const [cardBox, svgBox] = [await card('20').boundingBox(), await svg.boundingBox()];
+  expect(svgBox!.x + svgBox!.width).toBeLessThanOrEqual(cardBox!.x + cardBox!.width + 0.5);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await page.screenshot({ path: `${SHOTS}/15-list-100.png` });
 });

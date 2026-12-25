@@ -3,7 +3,7 @@ const TOKEN = 'ここに合言葉';
 const FOLDER_NAME = '写真日記';
 
 function doGet() {
-  return out_({ ok: true, app: 'photo-diary', version: 3 });
+  return out_({ ok: true, app: 'photo-diary', version: 4 });
 }
 
 function doPost(e) {
@@ -17,11 +17,12 @@ function doPost(e) {
   try {
     const folder = folder_();
     switch (req.action) {
-      case 'ping':   return out_({ ok: true, version: 3 });
+      case 'ping':   return out_({ ok: true, version: 4 });
       case 'list':   return out_({ ok: true, entries: list_(folder) });
       case 'get':    return out_({ ok: true, entry: get_(folder, req.date) });
       case 'save':   return out_({ ok: true, entry: locked_(() => save_(folder, req)) });
       case 'thumbs': return out_({ ok: true, thumbs: thumbs_(folder, req.dates) });
+      case 'texts':  return out_({ ok: true, texts: texts_(folder, req.dates) });
       case 'delete': locked_(() => delete_(folder, req.date)); return out_({ ok: true });
       default:       return out_({ ok: false, error: 'unknown_action' });
     }
@@ -75,7 +76,8 @@ function list_(folder) {
       e.hasPhoto = true;
     } else {
       e.updatedAt = f.getLastUpdated().toISOString();
-      // 説明欄は「文章の先頭40字」＋（フォントを選んだ日は）区切り（\u001f）とフォントの id
+      // 説明欄は「文章の先頭」＋（フォントを選んだ日は）区切り（\u001f）とフォントの id
+      // 先頭は version 4 から101字（100字を超えていたら、ページが「…」を付ける）。version 3 までに保存した日は40字
       const desc = String(f.getDescription() || '').split('\u001f');
       e.excerpt = desc[0];
       if (desc[1]) e.font = desc[1];
@@ -105,7 +107,7 @@ function save_(folder, req) {
   const json = JSON.stringify(entry);
   const j = file_(folder, date + '.json');
   const file = j ? j.setContent(json) : folder.createFile(date + '.json', json, 'application/json');
-  file.setDescription(String(entry.text || '').slice(0, 40) + (entry.font ? '\u001f' + String(entry.font).slice(0, 40) : ''));
+  file.setDescription(excerpt_(entry.text) + (entry.font ? '\u001f' + String(entry.font).slice(0, 40) : ''));
   if (req.photo !== undefined) {
     [date + '.jpg', date + '.thumb.jpg'].forEach(name => {
       const old = file_(folder, name);
@@ -117,6 +119,28 @@ function save_(folder, req) {
     }
   }
   return entry;
+}
+
+// 説明欄に入れる文章の先頭。一覧で100字まで見せるため、101字（字は Unicode の1字ずつ。サロゲートペアを切らない）
+const EXCERPT_LEN = 100;
+function excerpt_(text) {
+  return Array.from(String(text || '')).slice(0, EXCERPT_LEN + 1).join('');
+}
+
+// 何日分かの文章の全体（写真は読まない）。説明欄が40字で切れている前の版の日を、一覧で100字まで見せるため（version 4 から）
+function texts_(folder, dates) {
+  const out = {};
+  (dates || []).slice(0, 62).forEach(d => {
+    date_(d);
+    const j = file_(folder, d + '.json');
+    if (!j) { out[d] = null; return; }
+    try {
+      out[d] = String(JSON.parse(j.getBlob().getDataAsString('UTF-8')).text || '');
+    } catch (err) {
+      out[d] = null;
+    }
+  });
+  return out;
 }
 
 // カレンダー用の小さな写真（base64）。保存の時に作ったものがなければ、ドライブのサムネイルを使う

@@ -1,6 +1,7 @@
 import type { Ymd } from './dates';
 import type { DiaryEntryJson, PhotoMeta } from './types';
 import { readJpegSize } from './exif';
+import { graphemes, normalizeText } from './text';
 
 /**
  * Google Apps Script のウェブアプリ（gas/Code.gs）を中継にして、Google ドライブに日記を保存・読み込みする。
@@ -16,6 +17,38 @@ export const FOLDER_NAME = '写真日記';
 export const RELAY_VERSION = 2;
 /** カレンダーのサムネイル（thumbs）が使える中継の版。古い版でも動くが、サムネイルは出ない */
 export const THUMBS_VERSION = 3;
+/** 一覧の文章の先頭が101字になり、文章の全体だけを読む texts が使える中継の版 */
+export const TEXTS_VERSION = 4;
+/** 一覧のカードに見せる文章の字数（超える分は「…」） */
+export const EXCERPT_LEN = 100;
+
+/** 中継が説明欄に入れる文章の先頭と同じもの（101字。100字を超えていたら切れているとわかる。gas/Code.gs の excerpt_ と同じ） */
+export function excerptOf(text: string): string {
+  return Array.from(text).slice(0, EXCERPT_LEN + 1).join('');
+}
+
+/**
+ * 一覧のカードに見せる文章。改行はそのまま（末尾の改行だけ落とす）、100字まで。超える分は「…」。
+ * 字は Unicode の1字ずつ数える（中継の説明欄と同じ）。見た目の1字（絵文字の組など）は途中で切らない。
+ * 中継の一覧の先頭（101字）を渡しても、文章の全体を渡しても同じになる。
+ */
+export function cardExcerpt(raw: string): string {
+  const text = normalizeText(raw);
+  if (Array.from(text).length <= EXCERPT_LEN) return text.replace(/\n+$/, '');
+  let out = '';
+  let n = 0;
+  for (const g of graphemes(text)) {
+    n += Array.from(g).length;
+    if (n > EXCERPT_LEN) break;
+    out += g;
+  }
+  return `${out.replace(/\n+$/, '')}…`;
+}
+
+/** 前の版の中継（version 3 まで）が説明欄に入れた先頭は40字（UTF-16 で40）。ちょうど40なら、続きがあるかもしれない */
+export function excerptMaybeCut(excerpt: string): boolean {
+  return excerpt.length === 40;
+}
 
 export interface RelaySettings {
   url: string;
@@ -27,7 +60,7 @@ export interface DayInfo {
   date: Ymd;
   hasPhoto: boolean;
   updatedAt: string;
-  /** 文章の先頭（中継が JSON ファイルの説明欄に入れた40字） */
+  /** 文章の先頭（中継が JSON ファイルの説明欄に入れたもの。version 4 からは101字、前の版で保存した日は40字） */
   excerpt: string;
   /** その日に選んだ文章のフォント（中継 version 3 から。選んでいない日・古い中継ではない） */
   font?: string;
@@ -156,7 +189,7 @@ export class RelayClient {
     const saved = toEntry(date, r.entry);
     return {
       entry: saved,
-      info: { date, hasPhoto: !!photoMeta, updatedAt: saved.updatedAt, excerpt: args.text.slice(0, 40), ...(args.font ? { font: args.font } : {}) },
+      info: { date, hasPhoto: !!photoMeta, updatedAt: saved.updatedAt, excerpt: excerptOf(args.text), ...(args.font ? { font: args.font } : {}) },
     };
   }
 
@@ -166,6 +199,16 @@ export class RelayClient {
     for (let i = 0; i < dates.length; i += 31) {
       const r = await this.call<{ thumbs: Record<string, string | null> }>('thumbs', { dates: dates.slice(i, i + 31) });
       for (const [d, b64] of Object.entries(r.thumbs ?? {})) out.set(d, b64 ? base64ToBytes(b64) : null);
+    }
+    return out;
+  }
+
+  /** 何日分かの文章の全体（中継 version 4 から。写真は読まない）。ない日は null。 */
+  async texts(dates: Ymd[]): Promise<Map<Ymd, string | null>> {
+    const out = new Map<Ymd, string | null>();
+    for (let i = 0; i < dates.length; i += 31) {
+      const r = await this.call<{ texts: Record<string, string | null> }>('texts', { dates: dates.slice(i, i + 31) });
+      for (const [d, t] of Object.entries(r.texts ?? {})) out.set(d, typeof t === 'string' ? t : null);
     }
     return out;
   }

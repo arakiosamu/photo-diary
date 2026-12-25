@@ -2,7 +2,7 @@ import { h } from './dom';
 import { withWhitespaceMarks } from './whitespaceMarks';
 import { addDays, formatJa, formatJaShort, isYmd, monthBounds, parseYmd, today, type Ymd } from './dates';
 import {
-  FOLDER_NAME, RELAY_VERSION, THUMBS_VERSION, RelayClient, RelayError, checkRelayUrl, clearRelaySettings, loadRelaySettings, saveRelaySettings,
+  FOLDER_NAME, RELAY_VERSION, THUMBS_VERSION, TEXTS_VERSION, cardExcerpt, excerptMaybeCut, RelayClient, RelayError, checkRelayUrl, clearRelaySettings, loadRelaySettings, saveRelaySettings,
   type DayInfo, type DayPhoto,
 } from './relay';
 import { MAX_GRAPHEMES, graphemeCount, normalizeText } from './text';
@@ -269,8 +269,8 @@ export class App {
         h('p', { class: 'small' }, `記録は Google ドライブの「${FOLDER_NAME}」フォルダに保存されます。ドライブへは、自分でデプロイした Google Apps Script の中継を通して保存します（README の手順）。URL と合言葉はこの端末にだけ保存します。`),
         form,
         cur ? h('p', {}, h('a', { class: 'btn', href: '#/backup' }, 'バックアップ（ZIP）と復元')) : null,
-        cur && this.relayVersion && this.relayVersion < THUMBS_VERSION
-          ? h('p', { class: 'small muted' }, `中継は version ${this.relayVersion} です。gas/Code.gs の新しい版（version ${THUMBS_VERSION}）でデプロイし直すと、カレンダーに写真の小さな画像が出ます。`)
+        cur && this.relayVersion && this.relayVersion < TEXTS_VERSION
+          ? h('p', { class: 'small muted' }, `中継は version ${this.relayVersion} です。gas/Code.gs の新しい版（version ${TEXTS_VERSION}）でデプロイし直すと、${this.relayVersion < THUMBS_VERSION ? 'カレンダーに写真の小さな画像が出て、' : ''}一覧の文章（100字まで）を写真を読まずに出せます。`)
           : null,
         forget,
       ),
@@ -333,42 +333,21 @@ export class App {
       } catch { /* サムネイルがなくても使える */ }
     })();
     const bookFontId = loadBodyFontChoice();
+    /** 日付ごとの、カードの文章を差し替える関数（続きを読んだら描き直す） */
+    const setCardText = new Map<Ymd, (raw: string) => void>();
     const list = h(
       'ul',
       { class: 'entry-list' },
       ...monthEntries.map((d) => {
-        // 文章の先頭は、その日のフォント（選んでいなければ本の本文フォント）で、PDF と同じ字形で描く
-        // 改行はそのまま（中継は説明欄に文章の先頭40字を改行ごと入れている）。末尾の改行だけ落とす
-        const excerpt = normalizeText(d.excerpt).replace(/\n+$/, '');
-        const text = h('span', { class: 'entry-text' }, excerpt || '（文章なし）');
-        const fontId = this.dayFontOf(d.date) ?? bookFontId;
-        if (excerpt) {
-          void Promise.all([this.outlineFaceFor(fontId), import('./svgText'), import('./wrap')]).then(([face, { linesSvg }, { wrapText }]) => {
-            const line = face.sanitize(excerpt);
-            const size = DIARY.textSize;
-            const gap = size * 1.6;
-            let drawnFor = -1;
-            // カードの幅に合わせて折り返す（SVG の 10 単位 = 文字の大きさ 1em）。幅が変わったら描き直す
-            const draw = () => {
-              const px = text.clientWidth;
-              const fontPx = parseFloat(getComputedStyle(text).fontSize) || 16;
-              if (!px || px === drawnFor) return;
-              drawnFor = px;
-              const width = (px / fontPx) * size;
-              const lines = wrapText(line, width, (t) => face.width(t, size), { hang: false });
-              while (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
-              const height = (lines.length - 1) * gap + size * 1.5;
-              const svg = linesSvg(lines, face, { width, height, size, lineGap: gap });
-              text.replaceChildren(h('span', { class: 'visually-hidden' }, excerpt));
-              text.insertAdjacentHTML('beforeend', svg.replace('<svg ', '<svg class="excerpt-svg" '));
-            };
-            draw();
-            if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => requestAnimationFrame(draw)).observe(text);
-          }).catch(() => { /* 字形を読めなければ、ふつうの文字のまま */ });
-        }
+        const text = h('span', { class: 'entry-text' });
+        const set = this.cardText(text, this.dayFontOf(d.date) ?? bookFontId);
+        setCardText.set(d.date, set);
+        set(this.knownText(d));
         return h('li', {}, h('a', { href: `#/day/${d.date}` }, h('span', { class: 'entry-date' }, formatJa(d.date)), text));
       }),
     );
+    // 前の版の中継で保存した日は、説明欄の先頭が40字で切れている。表示中の月の分だけ、文章の全体を読んで補う
+    void this.fillCutTexts(monthEntries, setCardText);
     const shift = (n: number) => {
       const dt = new Date(y, m + n, 1);
       this.state.month = { y: dt.getFullYear(), m: dt.getMonth() };
@@ -398,6 +377,81 @@ export class App {
   }
 
   // ---------- 1日の記録 ----------
+
+  /** 一覧のカード用に読んだ文章の全体（更新日時が変わったら読み直す） */
+  private fullTexts = new Map<Ymd, { updatedAt: string; text: string }>();
+
+  /** いま手元にある、その日の文章（開いた日・読んだ日は全体、ほかは中継の一覧の先頭） */
+  private knownText(d: DayInfo): string {
+    const cached = this.dayCache.get(d.date);
+    if (cached) return cached.entry.text;
+    const full = this.fullTexts.get(d.date);
+    if (full && full.updatedAt === d.updatedAt) return full.text;
+    return d.excerpt;
+  }
+
+  /** 説明欄の先頭が40字で切れていそうな日（前の版の中継で保存した日）の文章の全体を読み、カードを描き直す */
+  private async fillCutTexts(days: DayInfo[], setCardText: Map<Ymd, (raw: string) => void>) {
+    const relay = this.relay;
+    if (!relay) return;
+    const cut = days.filter((d) => this.knownText(d) === d.excerpt && excerptMaybeCut(d.excerpt)).map((d) => d.date);
+    if (!cut.length) return;
+    const put = (date: Ymd, text: string) => {
+      const info = this.state.days.get(date);
+      if (!info) return;
+      this.fullTexts.set(date, { updatedAt: info.updatedAt, text });
+      setCardText.get(date)?.(text);
+    };
+    try {
+      if (this.relayVersion >= TEXTS_VERSION) {
+        // 文章だけを1回で読む（写真は読まない）
+        const got = await relay.texts(cut);
+        for (const [date, text] of got) if (text !== null) put(date, text);
+      } else {
+        // 古い中継には文章だけを読む方法がないので、1日ずつ読む（写真も届くので、その日を開く時に使い回す）
+        for (const date of cut) {
+          const day = await this.getDay(date);
+          if (day) put(date, day.entry.text);
+        }
+      }
+    } catch { /* 読めなければ、先頭のまま */ }
+  }
+
+  /**
+   * カードの文章の欄。返す関数に文章を渡すと、100字まで（超える分は「…」）を、その日のフォントの、
+   * PDF と同じ字形で描く。改行はそのまま、カードの幅で折り返す（幅が変わったら描き直す）。
+   */
+  private cardText(el: HTMLElement, fontId: string): (raw: string) => void {
+    let current = '';
+    let drawnFor = -1;
+    let draw: (() => void) | null = null;
+    void Promise.all([this.outlineFaceFor(fontId), import('./svgText'), import('./wrap')]).then(([face, { linesSvg }, { wrapText }]) => {
+      const size = DIARY.textSize;
+      const gap = size * 1.6;
+      draw = () => {
+        const px = el.clientWidth;
+        const fontPx = parseFloat(getComputedStyle(el).fontSize) || 16;
+        if (!current || !px || px === drawnFor) return;
+        drawnFor = px;
+        // SVG の 10 単位 = 文字の大きさ 1em
+        const width = (px / fontPx) * size;
+        const lines = wrapText(face.sanitize(current), width, (t) => face.width(t, size), { hang: false });
+        while (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
+        const height = (lines.length - 1) * gap + size * 1.5;
+        const svg = linesSvg(lines, face, { width, height, size, lineGap: gap });
+        el.replaceChildren(h('span', { class: 'visually-hidden' }, current));
+        el.insertAdjacentHTML('beforeend', svg.replace('<svg ', '<svg class="excerpt-svg" '));
+      };
+      draw();
+      if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => requestAnimationFrame(() => draw?.())).observe(el);
+    }).catch(() => { /* 字形を読めなければ、ふつうの文字のまま */ });
+    return (raw: string) => {
+      current = cardExcerpt(raw);
+      el.textContent = current || '（文章なし）';
+      drawnFor = -1;
+      draw?.();
+    };
+  }
 
   /** その日に選んだ文章のフォント（読んだ日の JSON か、中継の一覧（version 3）から）。選んでいなければ null */
   private dayFontOf(date: Ymd): string | null {
