@@ -1,4 +1,5 @@
 import { PDFArray, PDFDict, PDFDocument, PDFFont, PDFName, PDFPage, PDFRef, TextRenderingMode, concatTransformationMatrix, drawObject, popGraphicsState, pushGraphicsState, setFillingColor, setLineWidth, setStrokingColor, setTextRenderingMode, type RGB, type Degrees } from 'pdf-lib';
+import { planLine } from './spacing';
 
 /**
  * 文字を描く仕組み。選んだフォント（表紙用・本文用）の字はアウトライン（図形）にして描き、
@@ -112,7 +113,8 @@ export function fallbackFit(primary: OutlineFont, metric: MetricFont): FallbackF
     const ph = (p.maxY - p.minY) / primary.unitsPerEm;
     const mh = (m.maxY - m.minY) / metric.unitsPerEm;
     if (ph <= 0 || mh <= 0) continue;
-    const scale = Math.min(1.15, Math.max(0.85, ph / mh));
+    // 補う字が同じ行の中で跳ねないよう、かなの字面の高さに合わせる（古い Mac のかなフォントなど、小さいかなにも合わせられる範囲）
+    const scale = Math.min(1.3, Math.max(0.7, ph / mh));
     // 字面の上下の中心をそろえる
     const pc = (p.maxY + p.minY) / 2 / primary.unitsPerEm;
     const mc = ((m.maxY + m.minY) / 2 / metric.unitsPerEm) * scale;
@@ -333,3 +335,53 @@ export function mixedFace(
   };
 }
 
+
+/**
+ * フォントの見た目の大きさをそろえる倍率（src/fontSizes.ts）を掛けた字。
+ * 呼ぶ側は基準の大きさ（11pt）のまま使い、字の幅と描く大きさだけが k 倍になる（行送り・枠はそのまま）。
+ */
+export function scaledFace(face: TextFace, k: number): TextFace {
+  if (k === 1) return face;
+  return {
+    width: (text, size) => face.width(text, size * k),
+    draw: (page, text, o) => face.draw(page, text, { ...o, size: o.size * k }),
+  };
+}
+
+/**
+ * 字間をそろえた字（src/spacing.ts）。全角の字は「大きさ × t」の箱に入れ、補う字も同じ箱に入れる。
+ * 送りも位置も変わらない字は、続けて1回で描く（Noto Sans JP などは今までと同じ描き方になる）。
+ */
+export function spacedFace(face: TextFace, t: number): TextFace {
+  const plan = (text: string, size: number) => planLine(text, (ch) => face.width(ch, size), size, t);
+  return {
+    width: (text, size) => plan(text, size).reduce((w, p) => w + p.adv, 0),
+    draw(page, text, o) {
+      const vertical = !!o.rotate && o.rotate.type === 'degrees' && o.rotate.angle === -90;
+      const at = (d: number) => (vertical ? { ...o, y: o.y - d } : { ...o, x: o.x + d });
+      let pen = 0;
+      let run = '';
+      let runAt = 0;
+      const flush = () => {
+        if (run) face.draw(page, run, at(runAt));
+        run = '';
+      };
+      for (const p of plan(text, o.size)) {
+        if (Math.abs(p.off) < 1e-6 && Math.abs(p.adv - p.inner) < 1e-6) {
+          if (!run) runAt = pen;
+          run += p.ch;
+        } else {
+          flush();
+          face.draw(page, p.ch, at(pen + p.off));
+        }
+        pen += p.adv;
+      }
+      flush();
+    },
+  };
+}
+
+/** 本文の字: 字間をそろえ（t）、見た目の大きさをそろえる（k） */
+export function bodyTextFace(face: TextFace, k: number, t: number): TextFace {
+  return scaledFace(spacedFace(face, t), k);
+}

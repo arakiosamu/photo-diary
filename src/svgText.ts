@@ -1,4 +1,5 @@
 import { fallbackFit, type OutlineFont, type OutlineGlyph } from './textface';
+import { planLine } from './spacing';
 import { wrapText } from './wrap';
 import { CONTENT_W, DIARY, FONT_ASCENT, maxTextLines, mm } from './layout';
 import { normalizeText, sanitizeForFont } from './text';
@@ -116,4 +117,36 @@ export function linesSvg(
   const bodyMarkup = body.join('').replaceAll('href="#', `href="#${ids}`);
   const label = opts.label ? ` role="img" aria-label="${opts.label.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)}"` : ' aria-hidden="true"';
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${r(opts.width)} ${r(opts.height)}" fill="${opts.color ?? 'currentColor'}"${label}><defs>${defsMarkup}</defs>${bodyMarkup}</svg>`;
+}
+
+/** 見た目の大きさをそろえる倍率（src/fontSizes.ts）を掛けた字（画面。PDF の scaledFace と同じ） */
+export function scaledOutlineFace(face: OutlineFace, k: number): OutlineFace {
+  if (k === 1) return face;
+  return {
+    width: (text, size) => face.width(text, size * k),
+    layout: (text, size) => face.layout(text, size * k),
+    sanitize: face.sanitize,
+  };
+}
+
+/** 字間をそろえた字（画面。PDF の spacedFace と同じ） */
+export function spacedOutlineFace(face: OutlineFace, t: number): OutlineFace {
+  return {
+    width: (text, size) => planLine(text, (ch) => face.width(ch, size), size, t).reduce((w, p) => w + p.adv, 0),
+    layout(text, size) {
+      const out: ReturnType<OutlineFace['layout']> = [];
+      let pen = 0;
+      for (const p of planLine(text, (ch) => face.width(ch, size), size, t)) {
+        for (const g of face.layout(p.ch, size)) out.push({ ...g, x: g.x + pen + p.off });
+        pen += p.adv;
+      }
+      return out;
+    },
+    sanitize: face.sanitize,
+  };
+}
+
+/** 本文の字（画面）: 字間をそろえ（t）、見た目の大きさをそろえる（k）。PDF の bodyTextFace と同じ */
+export function bodyOutlineFace(face: OutlineFace, k: number, t: number): OutlineFace {
+  return scaledOutlineFace(spacedOutlineFace(face, t), k);
 }

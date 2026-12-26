@@ -1,6 +1,7 @@
 import { h } from './dom';
 import { withWhitespaceMarks } from './whitespaceMarks';
 import { fontPicker, type FontChoice } from './fontPicker';
+import { sizeAdjust, trackingOf } from './fontSizes';
 import { addDays, formatJa, formatJaShort, isYmd, monthBounds, parseYmd, today, type Ymd } from './dates';
 import {
   FOLDER_NAME, RELAY_VERSION, THUMBS_VERSION, TEXTS_VERSION, cardExcerpt, excerptMaybeCut, RelayClient, RelayError, checkRelayUrl, clearRelaySettings, loadRelaySettings, saveRelaySettings,
@@ -492,13 +493,14 @@ export class App {
     if (sys) {
       // OS のフォント（ヒラギノ明朝）は字形のデータを使わず、CSS の文字で描く
       el.classList.add('excerpt-css');
+      el.style.fontSize = `${sizeAdjust(fontId)}em`;
       void this.systemCssFamily(sys).then((fam) => { el.style.fontFamily = `'${fam}', serif`; }).catch(() => { /* そのまま */ });
       return (raw: string) => { el.textContent = cardExcerpt(raw) || '（文章なし）'; };
     }
     let current = '';
     let drawnFor = -1;
     let draw: (() => void) | null = null;
-    void Promise.all([this.outlineFaceFor(fontId), import('./svgText'), import('./wrap')]).then(([face, { linesSvg }, { wrapText }]) => {
+    void Promise.all([this.bodyFaceFor(fontId), import('./svgText'), import('./wrap')]).then(([face, { linesSvg }, { wrapText }]) => {
       const size = DIARY.textSize;
       const gap = size * 1.6;
       draw = () => {
@@ -550,6 +552,12 @@ export class App {
    * その日の文章を画面で描くための字形（PDF と同じ対応表と輪郭。ない字は Noto Sans JP の輪郭で補う）。
    * Noto Sans JP（約5.7MB）は、最初に使う時に1回だけ読む。
    */
+  /** 本文の字（outlineFaceFor の字間と見た目の大きさを、フォントごとにそろえたもの。PDF と同じ） */
+  private async bodyFaceFor(id: string): Promise<OutlineFace> {
+    const [face, { bodyOutlineFace }] = await Promise.all([this.outlineFaceFor(id), import('./svgText')]);
+    return bodyOutlineFace(face, sizeAdjust(id), trackingOf(id));
+  }
+
   private outlineFaceFor(id: string): Promise<OutlineFace> {
     let p = this.outlineFaces.get(id);
     if (!p) {
@@ -610,14 +618,14 @@ export class App {
     const ticket = (this.drawTicket.get(el) ?? 0) + 1;
     this.drawTicket.set(el, ticket);
     const sys = BODY_FONTS.find((f) => f.id === fontId && f.system);
-    const [face, cssFamily] = await Promise.all([this.outlineFaceFor(fontId), sys ? this.systemCssFamily(sys) : Promise.resolve(null)]);
+    const [face, cssFamily] = await Promise.all([this.bodyFaceFor(fontId), sys ? this.systemCssFamily(sys) : Promise.resolve(null)]);
     const [{ linesSvg, wrapLikePdf }, { wrapText }] = await Promise.all([import('./svgText'), import('./wrap')]);
     // 読み込みを待つ間に、新しい文章で描き直しが始まっていたら、古い方は描かない
     if (this.drawTicket.get(el) !== ticket) return null;
     if (cssFamily) {
       // OS のフォント（ヒラギノ明朝）は CSS の文字で描く（折り返しは画面の幅で。行数の確かめは同じ幅の字で数える）
       this.wrapRedraw.delete(el);
-      el.replaceChildren(h('div', { class: 'css-text', style: `font-family: '${cssFamily}', serif` }, normalizeText(text)));
+      el.replaceChildren(h('div', { class: 'css-text', style: `font-family: '${cssFamily}', serif; font-size: ${sizeAdjust(fontId)}em` }, normalizeText(text)));
       const pdf = wrapLikePdf(text, face);
       return { lines: pdf.lines.length, maxLines: pdf.maxLines };
     }
@@ -1348,6 +1356,7 @@ export class App {
           titleFontBytes,
           titleFontFallback,
           bodyFontBytes,
+          bodyFontId,
           bodyFontFallback,
           bodyLegacy,
           dayFonts,
@@ -1416,8 +1425,8 @@ export class App {
         const d = c.days[i];
         const e = byDate.get(d.date)!;
         const left = contentLeft(d.bodyPage);
-        const bookFace = await this.outlineFaceFor(bodyFontId);
-        const textFace = await this.outlineFaceFor(e.font && BODY_FONTS.some((f) => f.id === e.font) ? e.font : bodyFontId);
+        const bookFace = await this.bodyFaceFor(bodyFontId);
+        const textFace = await this.bodyFaceFor(e.font && BODY_FONTS.some((f) => f.id === e.font) ? e.font : bodyFontId);
         const dateText = bookFace.sanitize(formatJa(d.date));
         const dateW = bookFace.width(dateText, DIARY.dateSize) + 2;
         let img: Node | null = null;

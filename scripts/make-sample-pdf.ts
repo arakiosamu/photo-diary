@@ -131,6 +131,7 @@ const variants = [
     title: `${f.label}の写真日記 2026`,
     entries: entries.slice(0, 3).map((e, i) => ({ ...e, text: MINCHO_TEXTS[i] })),
     bodyFontBytes: bytesFor(f),
+    bodyFontId: f.id,
     bodyFontFallback: fallbackFor(BODY_FONTS, f),
     titleFontBytes: bytesFor(TITLE_FONTS.find((t) => t.id === f.id)!),
     titleFontFallback: fallbackFor(TITLE_FONTS, f),
@@ -144,6 +145,7 @@ const variants = [
     coverArt: undefined,
     transformPhoto: undefined,
     bodyFontBytes: bytesFor(f),
+    bodyFontId: f.id,
     bodyFontFallback: fallbackFor(BODY_FONTS, f),
     bodyLegacy: f.legacy
       ? { map: f.legacy.map, extra: f.legacy.extra ? { bytes: new Uint8Array(readFileSync(`public/fonts/extra/${f.legacy.extra.file}`)), map: f.legacy.extra.map } : undefined }
@@ -189,6 +191,7 @@ for (const v of variants) {
     titleFontBytes: (v as { titleFontBytes?: Uint8Array | null }).titleFontBytes ?? null,
     titleFontFallback: (v as { titleFontFallback?: Uint8Array | null }).titleFontFallback ?? null,
     bodyFontBytes: (v as { bodyFontBytes?: Uint8Array | null }).bodyFontBytes ?? null,
+    bodyFontId: (v as { bodyFontId?: string }).bodyFontId,
     bodyFontFallback: (v as { bodyFontFallback?: Uint8Array | null }).bodyFontFallback ?? null,
     embedCff: cffToEmbed,
     bodyLegacy: (v as { bodyLegacy?: BuildOptions['bodyLegacy'] }).bodyLegacy ?? null,
