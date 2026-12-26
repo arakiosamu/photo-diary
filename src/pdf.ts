@@ -1,7 +1,7 @@
 import { PDFDict, PDFDocument, PDFFont, PDFName, PDFPage, degrees, rgb, type RGB } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import { loadSubsetter } from './subset';
-import { sizeAdjust } from './fontSizes';
+import { sizeAdjust, trackingOf } from './fontSizes';
 import { CONTENT_W, DIARY, TARGET_DPI, effectiveDpi, FONT_ASCENT, FONT_DESCENT, PAGE_H, PAGE_W, SAFE_MM, TRIM_BOX, contentLeft, fitPhoto, maxTextLines, mm, trimTopLeftToPdf } from './layout';
 import { formatJa, formatJaShort } from './dates';
 import { planPages, type Binding, type PagePlan } from './pagination';
@@ -13,7 +13,7 @@ export { sanitizeForFont };
 import { wrapText } from './wrap';
 import type { PrintEntry } from './types';
 import type { CoverArt, Frame } from './coverDesign';
-import { scaledFace, GlyphCache, embeddableKind, embeddedMixedFace, fixCffFonts, fallbackFit, mixedFace, pdfFontFace, type OutlineFont, type TextFace } from './textface';
+import { bodyTextFace, GlyphCache, embeddableKind, embeddedMixedFace, fixCffFonts, fallbackFit, mixedFace, pdfFontFace, type OutlineFont, type TextFace } from './textface';
 import { openOutlineFont } from './hbfont';
 import type { LegacyMapId } from './legacyKana';
 
@@ -200,11 +200,11 @@ async function prepare(opts: BuildOptions) {
   // 同じフォントを本文と表紙に使う時は1つの埋め込みを分け合うので、どちらも使った字全部（used）で作る
   const cf = await face(opts.covers ? opts.titleFontBytes : null, null, titleOutline, 'title', used, opts.titleFontFallback);
   // 本文（と日付）は、フォントごとの倍率で見た目の大きさをそろえる（行送り・枠はそのまま）
-  const bf = scaledFace(await face(opts.bodyFontBytes, opts.bodyLegacy, bodyOutline, 'body', used, opts.bodyFontFallback), sizeAdjust(opts.bodyFontId));
+  const bf = bodyTextFace(await face(opts.bodyFontBytes, opts.bodyLegacy, bodyOutline, 'body', used, opts.bodyFontFallback), sizeAdjust(opts.bodyFontId), trackingOf(opts.bodyFontId));
   const dayFaces = new Map<string, TextFace>();
   for (const id of dayIds) {
     const d = opts.dayFonts![id];
-    dayFaces.set(id, scaledFace(await face(d.bytes, d.legacy, dayOutlines.get(id)!, `body:${id}`, used, d.fallback), sizeAdjust(id)));
+    dayFaces.set(id, bodyTextFace(await face(d.bytes, d.legacy, dayOutlines.get(id)!, `body:${id}`, used, d.fallback), sizeAdjust(id), trackingOf(id)));
   }
   /** その日の文章のフォント */
   const textFace = (e: PrintEntry) => (e.font && dayFaces.get(e.font)) || bf;

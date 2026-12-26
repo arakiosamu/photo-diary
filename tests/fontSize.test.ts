@@ -57,3 +57,56 @@ describe('本文の字の大きさ（11pt・フォントごとの倍率）', () 
     expect(fit.scale).toBeGreaterThanOrEqual(0.7);
   }, 60_000);
 });
+
+describe('本文の字間（フォントごとの全角の箱）', () => {
+  it('本文のフォントにはどれも字間があり、0.8〜1 の範囲。本に近いフォントは 1', async () => {
+    const { FONT_TRACKING } = await import('../src/fontSizes');
+    for (const f of BODY_FONTS) {
+      const t = FONT_TRACKING[f.id];
+      expect(t, f.id).toBeDefined();
+      expect(t).toBeGreaterThanOrEqual(0.8);
+      expect(t).toBeLessThanOrEqual(1);
+    }
+    for (const id of ['default', 'shippori', 'zenmaru', 'hachimaru']) expect(FONT_TRACKING[id]).toBe(1);
+  });
+
+  it('全角の字は箱の幅で送り、かなは中央・閉じる約物は左・開く約物は右に置く。英数字はそのまま', async () => {
+    const { placeChar } = await import('../src/spacing');
+    expect(placeChar('あ', 6, 10, 0.9)).toEqual({ adv: 9, off: 1.5 });
+    expect(placeChar('、', 3, 10, 0.9)).toEqual({ adv: 9, off: 0 });
+    expect(placeChar('「', 3, 10, 0.9)).toEqual({ adv: 9, off: 6 });
+    expect(placeChar('A', 6.5, 10, 0.9)).toEqual({ adv: 6.5, off: 0 });
+    expect(placeChar('゙', 0, 10, 0.9)).toEqual({ adv: 0, off: 0 });
+  });
+
+  it('字幅がまちまちのフォント（CinemaTime）も、補う字（Klee One）も、全角の字は同じ送りになる。PDF と画面で幅が同じ', async () => {
+    const { spacedOutlineFace } = await import('../src/svgText');
+    const { spacedFace } = await import('../src/textface');
+    const noto = await openOutlineFont(rd('public/fonts/NotoSansJP-Regular.ttf'));
+    const klee = await openBodyOutline(rd('public/fonts/extra/KleeOne-Regular.ttf'), null);
+    const cine = await openBodyOutline(rd('public/fonts/extra/CINETIME.TTF'), { map: 'cinetime' });
+    const face = spacedOutlineFace(outlineFace(cine, noto, { font: klee!, face: outlineFace(klee, noto) }), 0.8);
+    // し・ア・、（CinemaTime）と、雪（Klee One で補う字）
+    for (const ch of ['し', 'ア', '、', '雪']) expect(face.width(ch, 10), ch).toBeCloseTo(8, 6);
+    // 字の並びも送りの通り（2字目は 8pt 先の箱の中）
+    const xs = face.layout('しし', 10).map((g) => g.x);
+    expect(xs[1] - xs[0]).toBeCloseTo(8, 6);
+    // PDF の側も同じ幅
+    const doc = await PDFDocument.create();
+    doc.registerFontkit(fontkit);
+    const font = await doc.embedFont(rd('public/fonts/NotoSansJP-Regular.ttf'), { subset: true });
+    const pdfFace = spacedFace(pdfFontFace(font), 0.8);
+    expect(pdfFace.width('あいA', 10)).toBeCloseTo(16 + font.widthOfTextAtSize('A', 10), 6);
+  });
+});
+
+describe('行の端の字', () => {
+  it('箱より送りの広い字は、行頭では箱の左端、行末では箱の右端にそろえ、行の外に出さない', async () => {
+    const { planLine } = await import('../src/spacing');
+    const p = planLine('あいう', () => 10, 10, 0.88);
+    expect(p[0].off).toBe(0);
+    expect(p[1].off).toBeCloseTo(-0.6, 6);
+    expect(p[2].off + p[2].inner).toBeCloseTo(p[2].adv, 6);
+    expect(p.reduce((w, c) => w + c.adv, 0)).toBeCloseTo(26.4, 6);
+  });
+});

@@ -1,7 +1,7 @@
 import { h } from './dom';
 import { withWhitespaceMarks } from './whitespaceMarks';
 import { fontPicker, type FontChoice } from './fontPicker';
-import { sizeAdjust } from './fontSizes';
+import { sizeAdjust, trackingOf } from './fontSizes';
 import { addDays, formatJa, formatJaShort, isYmd, monthBounds, parseYmd, today, type Ymd } from './dates';
 import {
   FOLDER_NAME, RELAY_VERSION, THUMBS_VERSION, TEXTS_VERSION, cardExcerpt, excerptMaybeCut, RelayClient, RelayError, checkRelayUrl, clearRelaySettings, loadRelaySettings, saveRelaySettings,
@@ -552,10 +552,10 @@ export class App {
    * その日の文章を画面で描くための字形（PDF と同じ対応表と輪郭。ない字は Noto Sans JP の輪郭で補う）。
    * Noto Sans JP（約5.7MB）は、最初に使う時に1回だけ読む。
    */
-  /** 本文の字（outlineFaceFor に、フォントごとの見た目の大きさをそろえる倍率を掛けたもの。PDF と同じ） */
+  /** 本文の字（outlineFaceFor の字間と見た目の大きさを、フォントごとにそろえたもの。PDF と同じ） */
   private async bodyFaceFor(id: string): Promise<OutlineFace> {
-    const [face, { scaledOutlineFace }] = await Promise.all([this.outlineFaceFor(id), import('./svgText')]);
-    return scaledOutlineFace(face, sizeAdjust(id));
+    const [face, { bodyOutlineFace }] = await Promise.all([this.outlineFaceFor(id), import('./svgText')]);
+    return bodyOutlineFace(face, sizeAdjust(id), trackingOf(id));
   }
 
   private outlineFaceFor(id: string): Promise<OutlineFace> {
