@@ -45,15 +45,15 @@ const MINCHO_FONTS: TitleFontDef[] = [
   {
     id: 'hiragino', label: 'ヒラギノ明朝', file: null, fallbackId: 'shippori',
     system: { family: 'Hiragino Mincho ProN', postscript: 'HiraMinProN-W3' },
-    note: 'iPad・Macの標準の明朝。本はMacのChromeで書き出す時だけ',
+    note: '端正で品のある、本や雑誌でおなじみの明朝',
   },
 ];
 
 export const TITLE_FONTS: TitleFontDef[] = [
   { id: 'os', label: 'OSのフォント', file: null, note: 'ふつうのゴシック（PDFはNoto Sans JP）' },
-  { id: 'asago', label: 'あさご本丸ゴシック', file: 'asago-honmaru-gothic.otf', note: '丸みのあるやさしいゴシック' },
-  { id: 'cookie', label: 'クッキーあんどクリーム', file: 'CookieandCream-U.otf', note: 'ころんとした手書き風。漢字はNoto Sans JP' },
-  { id: 'kohaku', label: 'こはくとう', file: 'Kohakutou-U.otf', note: '手書き風のかな。漢字と数字はNoto Sans JP' },
+  { id: 'asago', label: 'あさご本丸ゴシック', file: 'asago-honmaru-gothic.otf', note: '丸みのある、やわらかく親しみやすいゴシック' },
+  { id: 'cookie', label: 'クッキーあんどクリーム', file: 'CookieandCream-U.otf', note: 'ころんと丸い、ポップな手書き風。漢字はNoto Sans JP' },
+  { id: 'kohaku', label: 'こはくとう', file: 'Kohakutou-U.otf', note: '筆で書いたような強弱のある、レトロなかな。漢字と数字はNoto Sans JP' },
   ...MINCHO_FONTS,
 ];
 
@@ -68,15 +68,15 @@ export const DEFAULT_TITLE_FONT = 'os';
  */
 export const BODY_FONTS: TitleFontDef[] = [
   { id: 'default', label: 'デフォルト', file: null, note: 'ふつうのゴシック（Noto Sans JP）' },
-  { id: 'flop', label: 'フロップデザインフォント', file: 'flop-design-web.otf', note: 'かなと英数字は丸い手書き風。漢字と句読点はゴシック（Noto Sans JP）' },
-  { id: 'aiko', label: 'Aiko', file: 'AikoWeb.otf', note: '細い手書き風のかな。漢字と句読点はNoto Sans JP' },
-  { id: 'cookieB', label: 'クッキーあんどクリーム B', file: 'CookieandCream-B.otf', note: 'ころんとした手書き風。漢字はNoto Sans JP' },
-  { id: 'amayadori', label: 'AMAYADORI', file: 'AMAYA48.TTF', legacy: { map: 'amayadori' }, note: '古いMacのひらがなフォント。カタカナ・漢字・数字はNoto Sans JP' },
-  { id: 'cinetime', label: 'CinemaTime', file: 'CINETIME.TTF', legacy: { map: 'cinetime' }, note: '古いMacのひらがなフォント。カタカナ・漢字・数字はNoto Sans JP' },
+  { id: 'flop', label: 'フロップデザインフォント', file: 'flop-design-web.otf', note: '線の端が丸い、素直でやさしい手書き風。漢字と句読点はゴシック' },
+  { id: 'aiko', label: 'Aiko', file: 'AikoWeb.otf', note: '細くかろやかな手書き風。漢字と句読点はNoto Sans JP' },
+  { id: 'cookieB', label: 'クッキーあんどクリーム B', file: 'CookieandCream-B.otf', note: 'ころんと太い、元気な手書き風。漢字はNoto Sans JP' },
+  { id: 'amayadori', label: 'AMAYADORI', file: 'AMAYA48.TTF', legacy: { map: 'amayadori' }, note: '太い縦線と細い横線の、レトロでおしゃれなかな。かな以外はNoto Sans JP' },
+  { id: 'cinetime', label: 'CinemaTime', file: 'CINETIME.TTF', legacy: { map: 'cinetime' }, note: '細い直線の、映画の字幕のようなレトロなかな。かな以外はNoto Sans JP' },
   {
     id: 'sakura', label: 'SAKURA', file: 'SAKURAh.TTF',
     legacy: { map: 'sakuraKana', extra: { id: 'sakuraAlp', label: 'SAKURA（英字）', file: 'SAKURA.TTF', map: 'sakuraAlp' } },
-    note: '古いMacのひらがなと英字のフォント。カタカナ・漢字はNoto Sans JP',
+    note: '太く丸い線の、ポップで元気なかなと英字。カタカナ・漢字はNoto Sans JP',
   },
   ...MINCHO_FONTS,
 ];

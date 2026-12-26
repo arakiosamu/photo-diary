@@ -81,8 +81,11 @@ test('明朝体: フォントの一覧に特徴の1文。かもめ明朝は漢�
     ['shippori', 'やわらかく古風な明朝'],
     ['bizudp', 'すっきり読みやすい明朝'],
     ['kamome', 'かなは手書き風、漢字と数字はしっぽり明朝'],
-    ['hiragino', 'iPad・Macの標準の明朝。本はMacのChromeで書き出す時だけ'],
-    ['flop', 'かなと英数字は丸い手書き風。漢字と句読点はゴシック（Noto Sans JP）'],
+    ['hiragino', '端正で品のある、本や雑誌でおなじみの明朝'],
+    ['flop', '線の端が丸い、素直でやさしい手書き風。漢字と句読点はゴシック'],
+    ['amayadori', '太い縦線と細い横線の、レトロでおしゃれなかな。かな以外はNoto Sans JP'],
+    ['cinetime', '細い直線の、映画の字幕のようなレトロなかな。かな以外はNoto Sans JP'],
+    ['sakura', '太く丸い線の、ポップで元気なかなと英字。カタカナ・漢字はNoto Sans JP'],
   ]) await expect(sheet.locator(`[data-value="${id}"] .fp-note`)).toHaveText(note);
   await expect(sheet.locator('[data-value="kamome"] .fp-art')).toBeAttached();
   await expect(sheet.locator('[data-value="hiragino"] .fp-name')).toHaveCSS('font-family', /Hiragino Mincho ProN/);
@@ -210,7 +213,14 @@ test('iPad（WebKit）の縦と横: フォントの一覧・入力・プレビ�
     const sheet = (await page.locator('.font-sheet').boundingBox())!;
     expect(sheet.width).toBeLessThanOrEqual(size.width);
     expect(sheet.y + sheet.height).toBeLessThanOrEqual(size.height + 1);
-    if (name === 'portrait') await page.screenshot({ path: `${SHOTS}/mincho-picker-ipad.png` });
+    if (name === 'portrait') {
+      await page.screenshot({ path: `${SHOTS}/mincho-picker-ipad.png` });
+      // フォントの説明（見た目の特徴）を一覧の上から下まで
+      await page.locator('.fp-list').evaluate((el) => { el.scrollTop = 0; });
+      await page.screenshot({ path: `${SHOTS}/font-notes-ipad-top.png` });
+      await page.locator('.fp-list').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+      await page.screenshot({ path: `${SHOTS}/font-notes-ipad-bottom.png` });
+    }
     await page.locator('.fp-close').click();
     await page.screenshot({ path: `${SHOTS}/mincho-ipad-${name}-day.png`, fullPage: true });
     await page.getByRole('button', { name: '保存する' }).click();
@@ -224,4 +234,11 @@ test('iPad（WebKit）の縦と横: フォントの一覧・入力・プレビ�
     await card.scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${SHOTS}/mincho-ipad-${name}-list.png` });
   }
+  // 表紙の文字のフォントの一覧（iPad の縦）
+  await page.setViewportSize({ width: 810, height: 1080 });
+  await page.goto('./#/export');
+  await page.locator('#title-font').click();
+  await expect(page.locator('.font-sheet [data-value="kohaku"] .fp-note')).toHaveText('筆で書いたような強弱のある、レトロなかな。漢字と数字はNoto Sans JP');
+  await page.locator('.fp-list').evaluate((el) => { el.scrollTop = 0; });
+  await page.screenshot({ path: `${SHOTS}/font-notes-ipad-title.png` });
 });

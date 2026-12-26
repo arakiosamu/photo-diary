@@ -47,7 +47,11 @@ describe('明朝体のフォント', () => {
       expect(BODY_FONTS.some((f) => f.id === id)).toBe(true);
       expect(TITLE_FONTS.some((f) => f.id === id)).toBe(true);
     }
-    for (const f of [...BODY_FONTS, ...TITLE_FONTS]) expect(f.note.length).toBeLessThanOrEqual(40);
+    for (const f of [...BODY_FONTS, ...TITLE_FONTS]) {
+      expect(f.note.length).toBeLessThanOrEqual(40);
+      // 説明は見た目の言葉で（出所や技術的な言い方は書かない）
+      expect(f.note).not.toMatch(/古いMac|1バイト|標準|Chrome|OFL/);
+    }
     const hira = BODY_FONTS.find((f) => f.id === 'hiragino')!;
     expect(hira.file).toBeNull();
     expect(hira.system).toEqual({ family: 'Hiragino Mincho ProN', postscript: 'HiraMinProN-W3' });
