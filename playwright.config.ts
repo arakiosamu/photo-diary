@@ -14,9 +14,11 @@ export default defineConfig({
     serviceWorkers: 'block',
   },
   projects: [
-    { name: 'android', use: { ...devices['Pixel 7'] } },
+    { name: 'android', use: { ...devices['Pixel 7'] }, grepInvert: /iPad/ },
     // iPhone の Safari と同じ WebKit で、入力欄の記号の重なりを確かめる
     { name: 'iphone', use: { ...devices['iPhone 13'] }, grep: /iPhone/ },
+    // 親は iPad の Safari で毎日記録する。同じ WebKit で、縦と横の画面を確かめる
+    { name: 'ipad', use: { ...devices['iPad (gen 7)'] }, grep: /iPad/ },
   ],
   webServer: {
     command: 'npx vite build && npx vite preview --port 4173 --strictPort',

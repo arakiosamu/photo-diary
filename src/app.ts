@@ -1,5 +1,6 @@
 import { h } from './dom';
 import { withWhitespaceMarks } from './whitespaceMarks';
+import { fontPicker, type FontChoice } from './fontPicker';
 import { addDays, formatJa, formatJaShort, isYmd, monthBounds, parseYmd, today, type Ymd } from './dates';
 import {
   FOLDER_NAME, RELAY_VERSION, THUMBS_VERSION, TEXTS_VERSION, cardExcerpt, excerptMaybeCut, RelayClient, RelayError, checkRelayUrl, clearRelaySettings, loadRelaySettings, saveRelaySettings,
@@ -125,6 +126,71 @@ export class App {
       this.fontFaces.add(family);
     }
     return family;
+  }
+
+  /** OS に入っているフォント（ヒラギノ明朝）が、この端末の画面で使えるか（字の幅を比べて調べる） */
+  private systemFontOk = new Map<string, boolean>();
+  private hasSystemFont(family: string): boolean {
+    let ok = this.systemFontOk.get(family);
+    if (ok === undefined) {
+      ok = false;
+      try {
+        const ctx = document.createElement('canvas').getContext('2d');
+        if (ctx) {
+          const sample = '永あア日記 0123';
+          ok = ['monospace', 'serif', 'sans-serif'].some((base) => {
+            ctx.font = `40px ${base}`;
+            const a = ctx.measureText(sample).width;
+            ctx.font = `40px '${family}', ${base}`;
+            return Math.abs(ctx.measureText(sample).width - a) > 0.5;
+          });
+        }
+      } catch { /* 調べられなければ、ないものとする */ }
+      this.systemFontOk.set(family, ok);
+    }
+    return ok;
+  }
+
+  /**
+   * 画面で OS のフォント（ヒラギノ明朝）を使う時の CSS の family（引用符の中身として使う形。前後の ' は使う側で付ける）。
+   * その端末になければ、代わりのフォント（しっぽり明朝）を読んで並べる
+   */
+  private async systemCssFamily(def: TitleFontDef): Promise<string> {
+    const family = def.system!.family;
+    if (this.hasSystemFont(family)) return family;
+    const fb = def.fallbackId ? TITLE_FONTS.find((f) => f.id === def.fallbackId) : undefined;
+    if (!fb?.file) return family;
+    return `${family}', '${await this.registerFontFace(fb, (await this.loadTitleFont(fb))!)}`;
+  }
+
+  /**
+   * PDF に埋め込むための OS のフォント（ヒラギノ明朝）を、Local Font Access API（Mac の Chrome）で読む。
+   * 1つのファイルに複数の書体がある時（.ttc）は、postscript 名の書体だけを取り出す。読めなければ null。
+   * 権限の確認はボタンを押した直後でないと出ないので、ボタンの処理の最初で呼んでおく。
+   */
+  private systemFontBytes = new Map<string, Promise<Uint8Array | null>>();
+  private loadSystemFont(def: TitleFontDef): Promise<Uint8Array | null> {
+    let p = this.systemFontBytes.get(def.id);
+    if (!p) {
+      p = (async () => {
+        const query = (window as unknown as { queryLocalFonts?: (o: { postscriptNames: string[] }) => Promise<{ postscriptName: string; blob(): Promise<Blob> }[]> }).queryLocalFonts;
+        if (!def.system || typeof query !== 'function') return null;
+        try {
+          const fonts = await query.call(window, { postscriptNames: [def.system.postscript] });
+          const f = fonts.find((x) => x.postscriptName === def.system!.postscript);
+          if (!f) return null;
+          const bytes = new Uint8Array(await (await f.blob()).arrayBuffer());
+          const { faceByPostScriptName } = await import('./fontFile');
+          return faceByPostScriptName(bytes, def.system.postscript);
+        } catch {
+          return null;
+        }
+      })();
+      // 読めなかった時は、次に押した時にもう一度たずねる
+      void p.then((b) => { if (!b) this.systemFontBytes.delete(def.id); });
+      this.systemFontBytes.set(def.id, p);
+    }
+    return p;
   }
 
   async start() {
@@ -422,6 +488,13 @@ export class App {
    * PDF と同じ字形で描く。改行はそのまま、カードの幅で折り返す（幅が変わったら描き直す）。
    */
   private cardText(el: HTMLElement, fontId: string): (raw: string) => void {
+    const sys = BODY_FONTS.find((f) => f.id === fontId && f.system);
+    if (sys) {
+      // OS のフォント（ヒラギノ明朝）は字形のデータを使わず、CSS の文字で描く
+      el.classList.add('excerpt-css');
+      void this.systemCssFamily(sys).then((fam) => { el.style.fontFamily = `'${fam}', serif`; }).catch(() => { /* そのまま */ });
+      return (raw: string) => { el.textContent = cardExcerpt(raw) || '（文章なし）'; };
+    }
     let current = '';
     let drawnFor = -1;
     let draw: (() => void) | null = null;
@@ -500,6 +573,14 @@ export class App {
           const extraBytes = extra ? await this.loadTitleFont({ id: extra.id, label: extra.label, file: extra.file, note: '' }) : null;
           primary = await openBodyOutline(bytes, def.legacy ? { map: def.legacy.map, extra: extra && extraBytes ? { bytes: extraBytes, map: extra.map } : undefined } : null);
         }
+        // 先に補うフォント（かもめ明朝 → しっぽり明朝）
+        if (def?.fallbackId && primary) {
+          const fb = BODY_FONTS.find((f) => f.id === def.fallbackId);
+          if (fb?.file) {
+            const [fbFace, fbFont] = await Promise.all([this.outlineFaceFor(fb.id), openBodyOutline(await this.loadTitleFont(fb), null)]);
+            if (fbFont) return outlineFace(primary, noto, { font: fbFont, face: fbFace });
+          }
+        }
         return outlineFace(primary, noto);
       })();
       p.catch(() => this.outlineFaces.delete(id));
@@ -528,10 +609,18 @@ export class App {
   private async drawDayText(el: HTMLElement, text: string, fontId: string): Promise<{ lines: number; maxLines: number } | null> {
     const ticket = (this.drawTicket.get(el) ?? 0) + 1;
     this.drawTicket.set(el, ticket);
-    const face = await this.outlineFaceFor(fontId);
+    const sys = BODY_FONTS.find((f) => f.id === fontId && f.system);
+    const [face, cssFamily] = await Promise.all([this.outlineFaceFor(fontId), sys ? this.systemCssFamily(sys) : Promise.resolve(null)]);
     const [{ linesSvg, wrapLikePdf }, { wrapText }] = await Promise.all([import('./svgText'), import('./wrap')]);
     // 読み込みを待つ間に、新しい文章で描き直しが始まっていたら、古い方は描かない
     if (this.drawTicket.get(el) !== ticket) return null;
+    if (cssFamily) {
+      // OS のフォント（ヒラギノ明朝）は CSS の文字で描く（折り返しは画面の幅で。行数の確かめは同じ幅の字で数える）
+      this.wrapRedraw.delete(el);
+      el.replaceChildren(h('div', { class: 'css-text', style: `font-family: '${cssFamily}', serif` }, normalizeText(text)));
+      const pdf = wrapLikePdf(text, face);
+      return { lines: pdf.lines.length, maxLines: pdf.maxLines };
+    }
     const body = face.sanitize(normalizeText(text));
     const draw = () => {
       const cs = getComputedStyle(el);
@@ -644,13 +733,12 @@ export class App {
 
     // 文章のフォント（その日ごと。選ばなければ本を作る画面の本文フォント）
     const bookFont = BODY_FONTS.find((f) => f.id === loadBodyFontChoice())!;
-    const fontSel = h(
-      'select',
-      { id: 'day-font' },
-      h('option', { value: '' }, `本の設定に合わせる（${bookFont.label}）`),
-      ...BODY_FONTS.map((f) => h('option', { value: f.id }, f.label)),
-    ) as HTMLSelectElement;
-    fontSel.value = entry?.font && BODY_FONTS.some((f) => f.id === entry!.font) ? entry.font : '';
+    const fontSel = fontPicker({
+      id: 'day-font',
+      title: '文章のフォント',
+      choices: [{ value: '', label: `本の設定に合わせる（${bookFont.label}）`, note: '本を作る画面で選んだフォント' }, ...fontChoices(BODY_FONTS)],
+      value: entry?.font && BODY_FONTS.some((f) => f.id === entry!.font) ? entry.font : '',
+    });
 
     const textarea = h('textarea', { id: 'diary-text', rows: 7, placeholder: '今日のこと（200字まで）', 'aria-describedby': 'counter text-warn' }) as HTMLTextAreaElement;
     textarea.value = entry?.text ?? '';
@@ -995,17 +1083,16 @@ export class App {
     const choice = loadCoverChoice();
     const coverBox = h('div', { class: 'cover-picker' });
     let fontId = loadFontChoice();
-    const fontSelect = h('select', { id: 'title-font' }, ...TITLE_FONTS.map((f) => h('option', { value: f.id, selected: f.id === fontId }, f.label))) as HTMLSelectElement;
+    const fontSelect = fontPicker({ id: 'title-font', title: '表紙の文字のフォント', choices: fontChoices(TITLE_FONTS), value: fontId });
     const fontNote = h('p', { class: 'small muted', role: 'status' });
     let previewFamily = '';
     let bodyFontId = loadBodyFontChoice();
-    const bodyFontSelect = h('select', { id: 'body-font' }, ...BODY_FONTS.map((f) => h('option', { value: f.id, selected: f.id === bodyFontId }, f.label))) as HTMLSelectElement;
+    const bodyFontSelect = fontPicker({ id: 'body-font', title: '本文と日付のフォント', choices: fontChoices(BODY_FONTS), value: bodyFontId });
     const bodyFontNote = h('p', { class: 'small muted', role: 'status' });
     const sampleText = '朝から雪。駅までの道で、子どもたちが小さな雪だるまを作っていた。';
     const bodySample = h('div', { class: 'font-sample text-preview', 'data-font': bodyFontId }, sampleText);
     const applyBodyFont = async () => {
-      const def = BODY_FONTS.find((f) => f.id === bodyFontId)!;
-      bodyFontNote.textContent = def.note;
+      bodyFontNote.textContent = '';
       bodySample.dataset.font = bodyFontId;
       try {
         // PDF と同じ描き方（対応表と輪郭、ない字は Noto Sans JP）で見本を描く
@@ -1023,12 +1110,21 @@ export class App {
     });
     const applyFont = async () => {
       const def = TITLE_FONTS.find((f) => f.id === fontId)!;
-      fontNote.textContent = def.note;
+      fontNote.textContent = '';
       previewFamily = '';
-      if (def.file) {
+      if (def.system) {
+        try {
+          previewFamily = await this.systemCssFamily(def);
+        } catch (e) {
+          fontNote.textContent = e instanceof Error ? e.message : String(e);
+        }
+      } else if (def.file) {
         try {
           const bytes = await this.loadTitleFont(def);
           previewFamily = await this.registerFontFace(def, bytes!);
+          // 先に補うフォント（かもめ明朝 → しっぽり明朝）も並べる
+          const fb = def.fallbackId ? TITLE_FONTS.find((f) => f.id === def.fallbackId) : undefined;
+          if (fb?.file) previewFamily = `${previewFamily}', '${await this.registerFontFace(fb, (await this.loadTitleFont(fb))!)}`;
         } catch (e) {
           fontNote.textContent = e instanceof Error ? e.message : String(e);
         }
@@ -1047,8 +1143,13 @@ export class App {
     const summary = h('p', { class: 'summary', role: 'status' });
     const progress = h('p', { class: 'small', role: 'status' });
     const result = h('div', { class: 'result' });
-    const go = h('button', { class: 'btn primary', onclick: () => run(false) }, 'PDFを作る') as HTMLButtonElement;
-    const checkBtn = h('button', { class: 'btn', type: 'button', onclick: () => void runCheck() }, 'チェックとプレビュー') as HTMLButtonElement;
+    /** ヒラギノ明朝を使う時は、押した直後に読み始める（権限の確認は、押した直後でないと出ない） */
+    const startSystemFonts = () => {
+      const ids = new Set([bodyFontId, ...(covers.checked ? [fontId] : []), ...[...this.state.days.keys()].map((d) => this.dayFontOf(d))]);
+      for (const def of [...BODY_FONTS, ...TITLE_FONTS]) if (def.system && ids.has(def.id)) void this.loadSystemFont(def);
+    };
+    const go = h('button', { class: 'btn primary', onclick: () => { startSystemFonts(); void run(false); } }, 'PDFを作る') as HTMLButtonElement;
+    const checkBtn = h('button', { class: 'btn', type: 'button', onclick: () => { startSystemFonts(); void runCheck(); } }, 'チェックとプレビュー') as HTMLButtonElement;
     const monthly = h('input', { type: 'checkbox', id: 'monthly' }) as HTMLInputElement;
     const volBox = h('div', { class: 'volumes' });
     const checkBox = h('div', { class: 'checks', 'aria-live': 'polite' });
@@ -1193,17 +1294,40 @@ export class App {
         const extraBytes = extra ? await this.loadTitleFont({ id: extra.id, label: extra.label, file: extra.file, note: '' }) : null;
         return { map: def.legacy.map, extra: extra && extraBytes ? { bytes: extraBytes, map: extra.map } : undefined };
       };
+      /** 先に補うフォントのファイル（かもめ明朝 → しっぽり明朝）。なければ null（Noto Sans JP で補う）。OS のフォントは補わない */
+      const fallbackOf = async (list: TitleFontDef[], def: TitleFontDef) => {
+        const fb = def.fallbackId && !def.system ? list.find((f) => f.id === def.fallbackId) : undefined;
+        return fb?.file ? this.loadTitleFont(fb) : null;
+      };
+      // OS のフォント（ヒラギノ明朝）は、Mac の Chrome で読めた時だけ埋め込む。読めなければ、書き出す前にたずねる
+      const embedCff: Uint8Array[] = [];
+      let substitute: boolean | null = null;
+      const bytesOf = async (list: TitleFontDef[], def: TitleFontDef): Promise<Uint8Array | null> => {
+        if (!def.system) return this.loadTitleFont(def);
+        const bytes = await this.loadSystemFont(def);
+        if (bytes) {
+          if (!embedCff.includes(bytes)) embedCff.push(bytes);
+          return bytes;
+        }
+        const fb = list.find((f) => f.id === def.fallbackId)!;
+        substitute ??= confirm(`${def.label}はMacのChromeでだけ書き出せます。${fb.label}で代わりに書き出しますか？`);
+        if (!substitute) throw new Error(`書き出しをやめました（${def.label}を読めませんでした）。`);
+        return this.loadTitleFont(fb);
+      };
       // 日ごとのフォント（記録の画面で選んだもの）
       const dayFonts: NonNullable<BuildOptions['dayFonts']> = {};
       for (const id of new Set(entries.map((e) => e.font).filter((f): f is string => !!f))) {
         const def = BODY_FONTS.find((f) => f.id === id);
         if (!def) continue;
-        dayFonts[id] = { bytes: await this.loadTitleFont(def), legacy: await legacyOf(def) };
+        dayFonts[id] = { bytes: await bytesOf(BODY_FONTS, def), legacy: await legacyOf(def), fallback: await fallbackOf(BODY_FONTS, def) };
       }
-      const [bodyFontBytes, bodyLegacy, titleFontBytes, fontBytes, subsetWasm, frontJpeg, backJpeg] = await Promise.all([
-        this.loadTitleFont(bodyDef),
+      // たずねるのは1回だけにしたいので、OS のフォントは先に順に読む
+      const bodyFontBytes = await bytesOf(BODY_FONTS, bodyDef);
+      const titleFontBytes = covers.checked ? await bytesOf(TITLE_FONTS, fontDef) : null;
+      const [bodyLegacy, bodyFontFallback, titleFontFallback, fontBytes, subsetWasm, frontJpeg, backJpeg] = await Promise.all([
         legacyOf(bodyDef),
-        covers.checked ? this.loadTitleFont(fontDef) : Promise.resolve(null),
+        fallbackOf(BODY_FONTS, bodyDef),
+        covers.checked ? fallbackOf(TITLE_FONTS, fontDef) : Promise.resolve(null),
         fetchBytes('./fonts/NotoSansJP-Regular.ttf'),
         fetchBytes(subsetWasmUrl),
         covers.checked ? fetchBytes(`./covers/${COVER_ARTS[set.front].file}`) : Promise.resolve(null),
@@ -1222,9 +1346,12 @@ export class App {
           folio: folio.checked,
           fontBytes,
           titleFontBytes,
+          titleFontFallback,
           bodyFontBytes,
+          bodyFontFallback,
           bodyLegacy,
           dayFonts,
+          embedCff,
           subsetWasm,
           coverArt: covers.checked ? { front: art(set.front, frontJpeg), back: art(set.back, backJpeg) } : undefined,
           transformPhoto: brighten.checked ? (b) => brightenJpeg(b, DEFAULT_BRIGHTEN) : undefined,
@@ -1342,7 +1469,7 @@ export class App {
         if (!force && issueCount(checked.check)) {
           result.replaceChildren(
             h('p', { class: 'warn' }, `チェックで気になる点が${issueCount(checked.check)}件あります（上の一覧）。直す時は、日付を押して記録の画面で直してください。`),
-            h('button', { class: 'btn primary', type: 'button', onclick: () => void run(true) }, 'このまま作る'),
+            h('button', { class: 'btn primary', type: 'button', onclick: () => { startSystemFonts(); void run(true); } }, 'このまま作る'),
           );
           return;
         }
@@ -1493,4 +1620,9 @@ function coverPreview(spec: CoverArtSpec, title: string | null, period: string, 
     h('span', { class: 'cp-period' }, period),
   );
   return h('figure', { class: 'cp' }, h('div', { class: 'cp-page' }, h('img', { src: thumbUrl(spec), alt: '' }), box), h('figcaption', {}, label));
+}
+
+/** フォントを選ぶ一覧の行（名前・特徴の1文・名前をそのフォントで描くための定義） */
+function fontChoices(list: TitleFontDef[]): FontChoice[] {
+  return list.map((f) => ({ value: f.id, label: f.label, note: f.note, def: f }));
 }

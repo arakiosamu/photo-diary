@@ -12,7 +12,7 @@ export { sanitizeForFont };
 import { wrapText } from './wrap';
 import type { PrintEntry } from './types';
 import type { CoverArt, Frame } from './coverDesign';
-import { GlyphCache, mixedFace, type OutlineFont, type TextFace } from './textface';
+import { GlyphCache, embeddableKind, embeddedMixedFace, fixCffFonts, fallbackFit, mixedFace, pdfFontFace, type OutlineFont, type TextFace } from './textface';
 import { openOutlineFont } from './hbfont';
 import type { LegacyMapId } from './legacyKana';
 
@@ -35,6 +35,14 @@ export interface BuildOptions {
   titleFontBytes?: Uint8Array | null;
   /** 日記の本文と日付のフォント。ない字は Noto Sans JP で補う */
   bodyFontBytes?: Uint8Array | null;
+  /** タイトル・本文のフォントにない字を、Noto Sans JP より先に補うフォント（かもめ明朝 → しっぽり明朝）。埋め込める TrueType の時だけ使う */
+  titleFontFallback?: Uint8Array | null;
+  bodyFontFallback?: Uint8Array | null;
+  /**
+   * 字を埋め込む CFF（CID）の OpenType のフォント（ヒラギノ明朝）。ここにないCFFのフォント（かなだけの飾りフォントなど）は、
+   * 今までどおりアウトラインにする。TrueType（明朝体）は、ここになくても埋め込める時は埋め込む
+   */
+  embedCff?: Uint8Array[];
   /**
    * 本文のフォントが古い Mac のかなフォントのとき: 対応表（かな → 文字コード）と、2つ目のフォント
    * （SAKURA の英字など。bodyFontBytes の表にない字はこちら）。フォントとしては埋め込まず、アウトラインで描く
@@ -44,7 +52,7 @@ export interface BuildOptions {
    * 日ごとの文章のフォント（PrintEntry.font の id → フォント）。bytes が null なら Noto Sans JP だけ（「デフォルト」）。
    * 表にない id の日は、本全体の本文フォント（bodyFontBytes）で描く
    */
-  dayFonts?: Record<string, { bytes: Uint8Array | null; legacy?: { map: LegacyMapId; extra?: { bytes: Uint8Array; map: LegacyMapId } } | null }>;
+  dayFonts?: Record<string, { bytes: Uint8Array | null; legacy?: { map: LegacyMapId; extra?: { bytes: Uint8Array; map: LegacyMapId } } | null; fallback?: Uint8Array | null }>;
   /** harfbuzzjs の harfbuzz-subset.wasm */
   subsetWasm: Uint8Array | ArrayBuffer;
   /** 写真を埋め込む前に加工する（明るさ補正など）。JPEG を返す。 */
@@ -130,8 +138,9 @@ async function prepare(opts: BuildOptions) {
   // 選んだフォントは HarfBuzz で開いて、字形の輪郭を取り出す
   const titleOutline = opts.covers && opts.titleFontBytes ? await openOutlineFont(opts.titleFontBytes) : null;
   const bodyOutline = await openBodyOutline(opts.bodyFontBytes ?? null, opts.bodyLegacy ?? null);
+  const dayIds = [...new Set(entries.map((e) => e.font).filter((f): f is string => !!f && !!opts.dayFonts?.[f]))];
   const dayOutlines = new Map<string, OutlineFont | null>();
-  for (const id of new Set(entries.map((e) => e.font).filter((f): f is string => !!f && !!opts.dayFonts?.[f]))) {
+  for (const id of dayIds) {
     const d = opts.dayFonts![id];
     dayOutlines.set(id, await openBodyOutline(d.bytes, d.legacy ?? null));
   }
@@ -141,12 +150,53 @@ async function prepare(opts: BuildOptions) {
   const font = await doc.embedFont(fontBytes, { subset: false });
   const glyphs = new GlyphCache(doc);
   const metric = full as unknown as OutlineFont;
-  const cf = mixedFace(titleOutline, font, metric, glyphs, 'title');
-  const bf = mixedFace(bodyOutline, font, metric, glyphs, 'body');
-  const dayFaces = new Map<string, TextFace>([...dayOutlines].map(([id, o]) => [id, mixedFace(o, font, metric, glyphs, `body:${id}`)]));
+  // TrueType で埋め込みが許されるフォント（明朝体など）は、使った字だけのサブセットを埋め込む（同じファイルは1回だけ）。
+  // それ以外（CFF の OpenType・古い Mac のかなフォント）は、字をアウトラインにして描く
+  const embedded = new Map<Uint8Array, Promise<PDFFont>>();
+  const cffFonts: PDFFont[] = [];
+  /** 使った字だけ埋め込んだフォント（Noto Sans JP のほか。名前に subset の印を付ける） */
+  const subsetFonts: PDFFont[] = [];
+  const embed = (bytes: Uint8Array, chars: Set<number>) => {
+    if (!embedded.has(bytes)) {
+      const cff = embeddableKind(bytes) === 'cff';
+      // CFF（CID）のフォントは、字形の番号＝CID を保つため番号を元のまま残す
+      const sub = subset(bytes, chars, cff ? { desubroutinize: true, retainGids: true } : {});
+      // fontkit は中身のない字形（全角スペースなど）でも頭の 10 バイトを読む。glyf がファイルの最後だと、
+      // 外を読んで止まる（しっぽり明朝の「　」）。後ろに 0 を足しておく（PDF の中では使われない）
+      const padded = new Uint8Array(sub.length + 16);
+      padded.set(sub);
+      const p = doc.embedFont(padded, { subset: false });
+      void p.then((f) => { subsetFonts.push(f); if (cff) cffFonts.push(f); });
+      embedded.set(bytes, p);
+    }
+    return embedded.get(bytes)!;
+  };
+  const canEmbed = (bytes: Uint8Array) => {
+    const kind = embeddableKind(bytes);
+    return kind === 'truetype' || (kind === 'cff' && !!opts.embedCff?.includes(bytes));
+  };
+  const notoFace = pdfFontFace(font);
+  const face = async (bytes: Uint8Array | null | undefined, legacy: unknown, outline: OutlineFont | null, key: string, chars: Set<number>, fallbackBytes?: Uint8Array | null): Promise<TextFace> => {
+    if (!(bytes && outline && !legacy && canEmbed(bytes))) return mixedFace(outline, font, metric, glyphs, key);
+    // ない字を先に補うフォント（かもめ明朝 → しっぽり明朝）。そこにもない字は Noto Sans JP
+    if (fallbackBytes && canEmbed(fallbackBytes)) {
+      const fbOutline = await openOutlineFont(fallbackBytes);
+      const fbFace = embeddedMixedFace(fbOutline, await embed(fallbackBytes, chars), notoFace, fallbackFit(fbOutline, metric));
+      return embeddedMixedFace(outline, await embed(bytes, chars), fbFace, fallbackFit(outline, fbOutline));
+    }
+    return embeddedMixedFace(outline, await embed(bytes, chars), notoFace, fallbackFit(outline, metric));
+  };
+  // 同じフォントを本文と表紙に使う時は1つの埋め込みを分け合うので、どちらも使った字全部（used）で作る
+  const cf = await face(opts.covers ? opts.titleFontBytes : null, null, titleOutline, 'title', used, opts.titleFontFallback);
+  const bf = await face(opts.bodyFontBytes, opts.bodyLegacy, bodyOutline, 'body', used, opts.bodyFontFallback);
+  const dayFaces = new Map<string, TextFace>();
+  for (const id of dayIds) {
+    const d = opts.dayFonts![id];
+    dayFaces.set(id, await face(d.bytes, d.legacy, dayOutlines.get(id)!, `body:${id}`, used, d.fallback));
+  }
   /** その日の文章のフォント */
   const textFace = (e: PrintEntry) => (e.font && dayFaces.get(e.font)) || bf;
-  return { entries, plan, hasGlyph, title, period, texts, doc, font, cf, bf, textFace };
+  return { entries, plan, hasGlyph, title, period, texts, doc, font, cf, bf, textFace, cffFonts, subsetFonts };
 }
 
 
@@ -226,7 +276,7 @@ function coverTitleSize(cf: TextFace, title: string): number {
 }
 
 export async function buildDiaryPdf(opts: BuildOptions): Promise<BuildResult> {
-  const { entries, plan, title, period, texts, doc, font, cf, bf, textFace } = await prepare(opts);
+  const { entries, plan, title, period, texts, doc, font, cf, bf, textFace, cffFonts, subsetFonts } = await prepare(opts);
   const part = opts.part;
   const first = !part || part.index === 0;
   const last = !part || part.index === part.count - 1;
@@ -315,6 +365,8 @@ export async function buildDiaryPdf(opts: BuildOptions): Promise<BuildResult> {
   doc.catalog.set(PDFName.of('PageLayout'), PDFName.of('TwoPageRight'));
   await doc.flush();
   markSubsetFont(doc, font, part?.index ?? 0);
+  subsetFonts.forEach((f, i) => markSubsetFont(doc, f, (part?.index ?? 0) + (i + 1) * 5));
+  fixCffFonts(doc, cffFonts);
   const bytes = await doc.save({ useObjectStreams: false });
   const areaRatio = areas.reduce((a, b) => a + b, 0) / Math.max(1, areas.length);
   return { bytes, plan, report: { overflow, areaRatio } };

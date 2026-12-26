@@ -8,7 +8,7 @@ import type { LegacyMapId } from './legacyKana';
  *   2. config.json の titleFonts.<id>（URL）。なければ fontBaseUrl（既定 ./fonts/extra/）＋ file
  * 「OSのフォント」はブラウザから OS のフォントファイルを読めないので、PDF では Noto Sans JP を使う。
  * フォントにない字（漢字・数字など）は、1文字ずつ Noto Sans JP で補う（大きさとベースラインを合わせる）。
- * PDF では選んだフォントの字はアウトラインにして描く（src/textface.ts）。
+ * PDF では選んだフォントの字はアウトラインにして描く（src/textface.ts）。TrueType で埋め込みが許されるもの（明朝体）は、使った字だけを埋め込む。
  */
 export interface TitleFontDef {
   id: string;
@@ -17,6 +17,17 @@ export interface TitleFontDef {
   file: string | null;
   /** ない字を補うフォント（今は Noto Sans JP だけ） */
   fallback?: 'noto';
+  /**
+   * ない字を先に補うフォントの id（同じ表の中）。そこにもない字は Noto Sans JP で補う。
+   * かもめ明朝（漢字・数字がない）を、しっぽり明朝で補うため（明朝の中にゴシックの漢字が混ざらないように）
+   */
+  fallbackId?: string;
+  /**
+   * OS に入っているフォント（ヒラギノ明朝）。ファイルはリポジトリに入れない。
+   * 画面は CSS の family で描き（入っていない端末では fallbackId のフォント）、PDF は Mac の Chrome で
+   * Local Font Access API（queryLocalFonts）から postscript の書体を読んで、使った字だけ埋め込む
+   */
+  system?: { family: string; postscript: string };
   note: string;
   /**
    * 古い Mac の1バイトのかなフォント（かなが英数字の位置にある）。描くときに対応表（src/legacyKana.ts）で
@@ -26,11 +37,24 @@ export interface TitleFontDef {
   legacy?: { map: LegacyMapId; extra?: { id: string; label: string; file: string; map: LegacyMapId } };
 }
 
+/** 明朝体（本文とタイトルの両方で選べる） */
+const MINCHO_FONTS: TitleFontDef[] = [
+  { id: 'shippori', label: 'しっぽり明朝', file: 'ShipporiMincho-Regular.ttf', note: 'やわらかく古風な明朝' },
+  { id: 'bizudp', label: 'BIZ UDP明朝', file: 'BIZUDPMincho-Regular.ttf', note: 'すっきり読みやすい明朝' },
+  { id: 'kamome', label: 'かもめ明朝', file: 'KamomeMincho-Free.ttf', fallbackId: 'shippori', note: 'かなは手書き風、漢字と数字はしっぽり明朝' },
+  {
+    id: 'hiragino', label: 'ヒラギノ明朝', file: null, fallbackId: 'shippori',
+    system: { family: 'Hiragino Mincho ProN', postscript: 'HiraMinProN-W3' },
+    note: 'iPad・Macの標準の明朝。本はMacのChromeで書き出す時だけ',
+  },
+];
+
 export const TITLE_FONTS: TitleFontDef[] = [
-  { id: 'os', label: 'OSのフォント', file: null, note: 'PDF では Noto Sans JP（Android の標準の日本語フォントとほぼ同じ見た目）' },
-  { id: 'asago', label: 'あさご本丸ゴシック', file: 'asago-honmaru-gothic.otf', note: '丸ゴシック。漢字あり' },
-  { id: 'cookie', label: 'クッキーあんどクリーム', file: 'CookieandCream-U.otf', note: 'かな・英数字のみ。漢字は Noto Sans JP で補う' },
-  { id: 'kohaku', label: 'こはくとう', file: 'Kohakutou-U.otf', note: 'かな・英字のみ。漢字と数字は Noto Sans JP で補う' },
+  { id: 'os', label: 'OSのフォント', file: null, note: 'ふつうのゴシック（PDFはNoto Sans JP）' },
+  { id: 'asago', label: 'あさご本丸ゴシック', file: 'asago-honmaru-gothic.otf', note: '丸みのあるやさしいゴシック' },
+  { id: 'cookie', label: 'クッキーあんどクリーム', file: 'CookieandCream-U.otf', note: 'ころんとした手書き風。漢字はNoto Sans JP' },
+  { id: 'kohaku', label: 'こはくとう', file: 'Kohakutou-U.otf', note: '手書き風のかな。漢字と数字はNoto Sans JP' },
+  ...MINCHO_FONTS,
 ];
 
 export const DEFAULT_TITLE_FONT = 'os';
@@ -43,17 +67,18 @@ export const DEFAULT_TITLE_FONT = 'os';
  * かなが英数字の位置にある古い Mac のフォントは、src/legacyKana.ts に対応表を足して legacy に書く。
  */
 export const BODY_FONTS: TitleFontDef[] = [
-  { id: 'default', label: 'デフォルト', file: null, note: 'PDF では Noto Sans JP' },
-  { id: 'flop', label: 'フロップデザインフォント', file: 'flop-design-web.otf', note: 'かなと英数字のみ（このファイルの漢字・句読点は輪郭が空）。漢字・句読点・かぎかっこは Noto Sans JP で補う' },
-  { id: 'aiko', label: 'Aiko', file: 'AikoWeb.otf', note: 'かなと英数字のみ。漢字・句読点・かぎかっこは Noto Sans JP で補う' },
-  { id: 'cookieB', label: 'クッキーあんどクリーム B', file: 'CookieandCream-B.otf', note: 'かな・英数字・句読点のみ。漢字とかぎかっこは Noto Sans JP で補う' },
-  { id: 'amayadori', label: 'AMAYADORI', file: 'AMAYA48.TTF', legacy: { map: 'amayadori' }, note: '古い Mac のかなフォント。ひらがな・句読点・！？のみ。カタカナ・漢字・英数字は Noto Sans JP で補う' },
-  { id: 'cinetime', label: 'CinemaTime', file: 'CINETIME.TTF', legacy: { map: 'cinetime' }, note: '古い Mac のかなフォント。ひらがな・句読点・かぎかっこのみ。カタカナ・漢字・英数字は Noto Sans JP で補う' },
+  { id: 'default', label: 'デフォルト', file: null, note: 'ふつうのゴシック（Noto Sans JP）' },
+  { id: 'flop', label: 'フロップデザインフォント', file: 'flop-design-web.otf', note: 'かなと英数字は丸い手書き風。漢字と句読点はゴシック（Noto Sans JP）' },
+  { id: 'aiko', label: 'Aiko', file: 'AikoWeb.otf', note: '細い手書き風のかな。漢字と句読点はNoto Sans JP' },
+  { id: 'cookieB', label: 'クッキーあんどクリーム B', file: 'CookieandCream-B.otf', note: 'ころんとした手書き風。漢字はNoto Sans JP' },
+  { id: 'amayadori', label: 'AMAYADORI', file: 'AMAYA48.TTF', legacy: { map: 'amayadori' }, note: '古いMacのひらがなフォント。カタカナ・漢字・数字はNoto Sans JP' },
+  { id: 'cinetime', label: 'CinemaTime', file: 'CINETIME.TTF', legacy: { map: 'cinetime' }, note: '古いMacのひらがなフォント。カタカナ・漢字・数字はNoto Sans JP' },
   {
     id: 'sakura', label: 'SAKURA', file: 'SAKURAh.TTF',
     legacy: { map: 'sakuraKana', extra: { id: 'sakuraAlp', label: 'SAKURA（英字）', file: 'SAKURA.TTF', map: 'sakuraAlp' } },
-    note: '古い Mac のかなフォント。ひらがなは SAKURAひらがな、英数字は SAKURA で描く。カタカナ・漢字は Noto Sans JP で補う',
+    note: '古いMacのひらがなと英字のフォント。カタカナ・漢字はNoto Sans JP',
   },
+  ...MINCHO_FONTS,
 ];
 
 export const DEFAULT_BODY_FONT = 'default';
