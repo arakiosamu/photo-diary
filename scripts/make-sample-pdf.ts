@@ -2,7 +2,7 @@
 //   artifacts/sample-set{1,2,3}.pdf … 無線綴じ・表紙自動コース。表紙と裏表紙の組み合わせの案ごと（写真は明るさ補正あり）
 //   artifacts/sample-saddle.pdf      … 中綴じ・表紙不要コース（補正なし）
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { BODY_FONTS, TITLE_FONTS, type TitleFontDef } from '../src/titleFonts';
+import { BODY_FONTS, TITLE_FONTS, findFont, type TitleFontDef } from '../src/titleFonts';
 import { faceByPostScriptName } from '../src/fontFile';
 import jpeg from 'jpeg-js';
 import { buildDiaryPdf, type BuildOptions } from '../src/pdf';
@@ -49,7 +49,7 @@ const bytesFor = (def: TitleFontDef): Uint8Array | null | undefined => {
 };
 /** 先に補うフォント（かもめ明朝 → しっぽり明朝） */
 const fallbackFor = (list: TitleFontDef[], def: TitleFontDef) => {
-  const fb = def.fallbackId && !def.system ? list.find((f) => f.id === def.fallbackId) : undefined;
+  const fb = def.fallbackId && !def.system ? findFont(def.fallbackId) : undefined;
   return fb?.file ? fileBytes(fb.file) : null;
 };
 const MINCHO_IDS = ['shippori', 'bizudp', 'kamome', 'hiragino'];

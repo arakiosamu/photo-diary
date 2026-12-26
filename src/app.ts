@@ -19,7 +19,7 @@ import type { OutlineFont } from './textface';
 import { COVER_ARTS, COVER_KEYS, COVER_SET, coverArt, type CoverArtSpec } from './coverDesign';
 import { DEFAULT_BRIGHTEN } from './color';
 import type { DiaryEntryJson, PrintEntry } from './types';
-import { BODY_FONTS, DEFAULT_BODY_FONT, DEFAULT_TITLE_FONT, TITLE_FONTS, titleFontUrl, type FontSources, type TitleFontDef } from './titleFonts';
+import { BODY_FONTS, DEFAULT_BODY_FONT, DEFAULT_TITLE_FONT, TITLE_FONTS, findFont, titleFontUrl, type FontSources, type TitleFontDef } from './titleFonts';
 import heroUrl from '../assets/web/sozai_A_480.jpg?url';
 import headerUrl from '../assets/web/sozai_L_480.jpg?url';
 import subsetWasmUrl from 'harfbuzzjs/dist/harfbuzz-subset.wasm?url';
@@ -158,7 +158,7 @@ export class App {
   private async systemCssFamily(def: TitleFontDef): Promise<string> {
     const family = def.system!.family;
     if (this.hasSystemFont(family)) return family;
-    const fb = def.fallbackId ? TITLE_FONTS.find((f) => f.id === def.fallbackId) : undefined;
+    const fb = def.fallbackId ? findFont(def.fallbackId) : undefined;
     if (!fb?.file) return family;
     return `${family}', '${await this.registerFontFace(fb, (await this.loadTitleFont(fb))!)}`;
   }
@@ -565,7 +565,7 @@ export class App {
           })();
         }
         const noto = await this.notoOutline;
-        const def = BODY_FONTS.find((f) => f.id === id);
+        const def = findFont(id);
         let primary: OutlineFont | null = null;
         if (def?.file) {
           const bytes = await this.loadTitleFont(def);
@@ -575,7 +575,7 @@ export class App {
         }
         // 先に補うフォント（かもめ明朝 → しっぽり明朝）
         if (def?.fallbackId && primary) {
-          const fb = BODY_FONTS.find((f) => f.id === def.fallbackId);
+          const fb = findFont(def.fallbackId);
           if (fb?.file) {
             const [fbFace, fbFont] = await Promise.all([this.outlineFaceFor(fb.id), openBodyOutline(await this.loadTitleFont(fb), null)]);
             if (fbFont) return outlineFace(primary, noto, { font: fbFont, face: fbFace });
@@ -1123,7 +1123,7 @@ export class App {
           const bytes = await this.loadTitleFont(def);
           previewFamily = await this.registerFontFace(def, bytes!);
           // 先に補うフォント（かもめ明朝 → しっぽり明朝）も並べる
-          const fb = def.fallbackId ? TITLE_FONTS.find((f) => f.id === def.fallbackId) : undefined;
+          const fb = def.fallbackId ? findFont(def.fallbackId) : undefined;
           if (fb?.file) previewFamily = `${previewFamily}', '${await this.registerFontFace(fb, (await this.loadTitleFont(fb))!)}`;
         } catch (e) {
           fontNote.textContent = e instanceof Error ? e.message : String(e);
@@ -1296,7 +1296,7 @@ export class App {
       };
       /** 先に補うフォントのファイル（かもめ明朝 → しっぽり明朝）。なければ null（Noto Sans JP で補う）。OS のフォントは補わない */
       const fallbackOf = async (list: TitleFontDef[], def: TitleFontDef) => {
-        const fb = def.fallbackId && !def.system ? list.find((f) => f.id === def.fallbackId) : undefined;
+        const fb = def.fallbackId && !def.system ? findFont(def.fallbackId) : undefined;
         return fb?.file ? this.loadTitleFont(fb) : null;
       };
       // OS のフォント（ヒラギノ明朝）は、Mac の Chrome で読めた時だけ埋め込む。読めなければ、書き出す前にたずねる
@@ -1309,7 +1309,7 @@ export class App {
           if (!embedCff.includes(bytes)) embedCff.push(bytes);
           return bytes;
         }
-        const fb = list.find((f) => f.id === def.fallbackId)!;
+        const fb = findFont(def.fallbackId!)!;
         substitute ??= confirm(`${def.label}はMacのChromeでだけ書き出せます。${fb.label}で代わりに書き出しますか？`);
         if (!substitute) throw new Error(`書き出しをやめました（${def.label}を読めませんでした）。`);
         return this.loadTitleFont(fb);

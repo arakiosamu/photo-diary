@@ -80,9 +80,15 @@ test('明朝体: フォントの一覧に特徴の1文。かもめ明朝は漢�
   for (const [id, note] of [
     ['shippori', 'やわらかく古風な明朝'],
     ['bizudp', 'すっきり読みやすい明朝'],
-    ['kamome', 'かなは手書き風、漢字と数字はしっぽり明朝'],
-    ['hiragino', 'iPad・Macの標準の明朝。本はMacのChromeで書き出す時だけ'],
-    ['flop', 'かなと英数字は丸い手書き風。漢字と句読点はゴシック（Noto Sans JP）'],
+    ['kamome', '筆で書いたような、しなやかな明朝'],
+    ['hiragino', '端正で品のある、本や雑誌でおなじみの明朝'],
+    ['flop', '線の端が丸い、素直でやさしい手書き風'],
+    ['amayadori', '太い縦線と細い横線の、レトロでおしゃれなかな'],
+    ['zenmaru', 'やさしく上品な丸ゴシック'],
+    ['hachimaru', '丸文字の手書き風。いちばんかわいい'],
+    ['yusei', 'マジックで書いたような、手作り感のある字'],
+    ['cinetime', '細い直線の、映画の字幕のようなレトロなかな'],
+    ['sakura', '太く丸い線の、ポップで元気な字'],
   ]) await expect(sheet.locator(`[data-value="${id}"] .fp-note`)).toHaveText(note);
   await expect(sheet.locator('[data-value="kamome"] .fp-art')).toBeAttached();
   await expect(sheet.locator('[data-value="hiragino"] .fp-name')).toHaveCSS('font-family', /Hiragino Mincho ProN/);
@@ -92,7 +98,7 @@ test('明朝体: フォントの一覧に特徴の1文。かもめ明朝は漢�
   await page.screenshot({ path: `${SHOTS}/mincho-picker-phone.png` });
   await sheet.locator('[data-value="kamome"]').click();
   await expect(sheet).toHaveCount(0);
-  await expect(page.locator('#day-font .fp-note')).toHaveText('かなは手書き風、漢字と数字はしっぽり明朝');
+  await expect(page.locator('#day-font .fp-note')).toHaveText('筆で書いたような、しなやかな明朝');
 
   // プレビュー: かもめ明朝の字（p）と、しっぽり明朝で補った字（s）の両方
   const preview = page.locator('.text-preview svg');
@@ -130,6 +136,29 @@ test('明朝体: フォントの一覧に特徴の1文。かもめ明朝は漢�
   expect(fonts.some((f) => /Kamome/i.test(f) && f.endsWith('FontFile2'))).toBe(true);
   // 1つのフォントの埋め込みは小さい（使った字だけ）
   expect(pdf.length).toBeLessThan(20 * 1024 * 1024);
+});
+
+test('漢字のないフォント（クッキー B）の漢字は、見た目の近いもちポップで補う。Zen丸ゴシックなどの新しいフォントも選べる', async ({ page }) => {
+  const gas = new GasSandbox();
+  await seed(gas);
+  await setupMocks(page, gas);
+  page.on('dialog', (d) => void d.accept());
+  const fontRequests: string[] = [];
+  page.on('request', (r) => { if (r.url().includes('/fonts/extra/')) fontRequests.push(decodeURIComponent(r.url())); });
+  await page.goto('./#/day/2026-12-21');
+  await page.locator('#diary-text').fill('きょうは雪の日。2026年12月21日。');
+  await pickFont(page, '#day-font', 'cookieB');
+  const preview = page.locator('.text-preview svg');
+  const kinds = async () => new Set([...(await preview.locator('defs').innerHTML().catch(() => '')).matchAll(/id="t[a-z0-9]{6}([psn])/g)].map((m) => m[1]));
+  await expect.poll(async () => { const k = await kinds(); return k.has('p') && k.has('s'); }, { timeout: 60_000 }).toBe(true);
+  expect(fontRequests.some((u) => u.endsWith('MochiyPopOne-Regular.ttf'))).toBe(true);
+  for (const id of ['zenmaru', 'hachimaru', 'yusei']) {
+    await pickFont(page, '#day-font', id);
+    await expect(page.locator('#day-font')).toHaveAttribute('data-value', id);
+  }
+  await expect.poll(() => fontRequests.some((u) => u.endsWith('YuseiMagic-Regular.ttf'))).toBe(true);
+  expect(fontRequests.some((u) => u.endsWith('KleeOne-Regular.ttf'))).toBe(false);
+  await page.screenshot({ path: `${SHOTS}/font-yusei-day-phone.png`, fullPage: true });
 });
 
 test('ヒラギノ明朝: 画面は CSS の文字。Local Font Access API がない時は、書き出す前にたずね、しっぽり明朝で代わりに書き出す', async ({ page }) => {
@@ -210,7 +239,14 @@ test('iPad（WebKit）の縦と横: フォントの一覧・入力・プレビ�
     const sheet = (await page.locator('.font-sheet').boundingBox())!;
     expect(sheet.width).toBeLessThanOrEqual(size.width);
     expect(sheet.y + sheet.height).toBeLessThanOrEqual(size.height + 1);
-    if (name === 'portrait') await page.screenshot({ path: `${SHOTS}/mincho-picker-ipad.png` });
+    if (name === 'portrait') {
+      await page.screenshot({ path: `${SHOTS}/mincho-picker-ipad.png` });
+      // フォントの説明（見た目の特徴）を一覧の上から下まで
+      await page.locator('.fp-list').evaluate((el) => { el.scrollTop = 0; });
+      await page.screenshot({ path: `${SHOTS}/font-notes-ipad-top.png` });
+      await page.locator('.fp-list').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+      await page.screenshot({ path: `${SHOTS}/font-notes-ipad-bottom.png` });
+    }
     await page.locator('.fp-close').click();
     await page.screenshot({ path: `${SHOTS}/mincho-ipad-${name}-day.png`, fullPage: true });
     await page.getByRole('button', { name: '保存する' }).click();
@@ -224,4 +260,11 @@ test('iPad（WebKit）の縦と横: フォントの一覧・入力・プレビ�
     await card.scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${SHOTS}/mincho-ipad-${name}-list.png` });
   }
+  // 表紙の文字のフォントの一覧（iPad の縦）
+  await page.setViewportSize({ width: 810, height: 1080 });
+  await page.goto('./#/export');
+  await page.locator('#title-font').click();
+  await expect(page.locator('.font-sheet [data-value="kohaku"] .fp-note')).toHaveText('筆で書いたような強弱のある、レトロなかな');
+  await page.locator('.fp-list').evaluate((el) => { el.scrollTop = 0; });
+  await page.screenshot({ path: `${SHOTS}/font-notes-ipad-title.png` });
 });
