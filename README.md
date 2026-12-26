@@ -114,6 +114,16 @@ python3 scripts/check_pdf.py some.pdf --binding perfect --covers
 - フォントの置き場所を変える時は、config.json に `fontBaseUrl`（例: `"./fonts/extra/"`）か、`titleFonts`（`{"asago": "https://…/asago.otf"}` のようにフォントの ID ごとの URL）を書きます。
 - フロップデザインフォントWEB.otf は、漢字6720字と「。、」「」」に字の番号はありますが輪郭が空です。そのため、これらは Zen丸ゴシックで補っています。
 
+### 本文の字の大きさ
+
+- 本文の基準は 11pt・行送り 17pt です（2026-12 に 10pt から変えました）。文章の枠（幅118mm・8行）は変えていません。
+- フォントによって同じ 11pt でも見た目の大きさが違うので、フォントごとの倍率を掛けて、Noto Sans JP 11pt と同じくらいの見た目にそろえます（`src/fontSizes.ts`、`npm run font-sizes` で測り直します）。
+  - 測り方は、代表的なかな・漢字・英数字を、画面・PDF と同じ描き方（補う字も同じ）で描いて比べます。字の輪郭の高さを5割、字の送り（字の間隔）を3割、英数字の高さを2割の重みにします。
+  - 範囲は 9〜12.5pt 相当です。AMAYADORI・CinemaTime・SAKURA は測ると 13〜15pt になりますが、上限にそろえています。
+  - 倍率は、画面のプレビュー・保存後の表示・カレンダーのカード・PDF の本文と日付に同じように掛けます（行送りと枠はそのまま）。入力欄は Noto Sans JP のままです。表紙の文字は枠に合わせて大きさを決めるので、倍率は掛けません。
+  - 補う字（漢字など）は、選んだフォントのかなの字面の高さに合わせて、0.7〜1.3倍にします（同じ行の中で字の大きさが跳ねないように）。
+- 文章のあふれ（8行を超えるか）は、この大きさで数えます。
+
 ### 丸ゴシックと手書き風
 
 - Zen丸ゴシック（`ZenMaruGothic-Medium.ttf`。Regular より紙に印刷した時に読みやすい Medium）、はちまるポップ（`HachiMaruPop-Regular.ttf`）、油性マジック（`YuseiMagic-Regular.ttf`）、もちポップ（`MochiyPopOne-Regular.ttf`）、Klee One（`KleeOne-Regular.ttf`）は、どれも SIL Open Font License 1.1 です（google/fonts から。`public/fonts/extra/OFL-*.txt`）。もちポップと Klee One は、ほかのフォントの漢字を補うためだけに使い、一覧には出しません。

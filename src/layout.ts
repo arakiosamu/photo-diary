@@ -37,9 +37,9 @@ export const DIARY = {
   /** 日付のベースライン（上から）。字面の上端が天の余白（12mm）にかからない位置 */
   dateBaseline: 17,
   photo: { y: 20, w: 118, h: 118 },
-  /** 文章の枠（上から143mm〜地の余白の手前196mm）。10pt・行送り17pt。入らない時は縮めず、書き出し前に知らせる */
+  /** 文章の枠（上から143mm〜地の余白の手前196mm）。11pt・行送り17pt（フォントごとに見た目の大きさをそろえる倍率を掛ける。src/fontSizes.ts）。入らない時は縮めず、書き出し前に知らせる */
   text: { y: 143, h: 53 },
-  textSize: 10, // pt
+  textSize: 11, // pt
   lineGap: 17, // pt
   folioBaseline: 203, // ページ番号のベースライン（上から。地の余白 196〜210mm の中）
   folioSize: 7.5,
@@ -50,7 +50,7 @@ export function contentLeft(bodyPage: number): number {
   return bodyPage % 2 === 1 ? MARGIN.gutter : MARGIN.fore;
 }
 
-/** 文章の枠に入る行数（10pt・行送り17pt。1行目の字面の上端から最終行の字面の下端まで） */
+/** 文章の枠に入る行数（11pt・行送り17pt。1行目の字面の上端から最終行の字面の下端まで） */
 export function maxTextLines(size = DIARY.textSize, gap = DIARY.lineGap): number {
   const box = mm(DIARY.text.h);
   return Math.floor((box - size * (FONT_ASCENT + FONT_DESCENT)) / gap) + 1;

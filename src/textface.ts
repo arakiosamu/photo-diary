@@ -112,7 +112,8 @@ export function fallbackFit(primary: OutlineFont, metric: MetricFont): FallbackF
     const ph = (p.maxY - p.minY) / primary.unitsPerEm;
     const mh = (m.maxY - m.minY) / metric.unitsPerEm;
     if (ph <= 0 || mh <= 0) continue;
-    const scale = Math.min(1.15, Math.max(0.85, ph / mh));
+    // 補う字が同じ行の中で跳ねないよう、かなの字面の高さに合わせる（古い Mac のかなフォントなど、小さいかなにも合わせられる範囲）
+    const scale = Math.min(1.3, Math.max(0.7, ph / mh));
     // 字面の上下の中心をそろえる
     const pc = (p.maxY + p.minY) / 2 / primary.unitsPerEm;
     const mc = ((m.maxY + m.minY) / 2 / metric.unitsPerEm) * scale;
@@ -333,3 +334,15 @@ export function mixedFace(
   };
 }
 
+
+/**
+ * フォントの見た目の大きさをそろえる倍率（src/fontSizes.ts）を掛けた字。
+ * 呼ぶ側は基準の大きさ（11pt）のまま使い、字の幅と描く大きさだけが k 倍になる（行送り・枠はそのまま）。
+ */
+export function scaledFace(face: TextFace, k: number): TextFace {
+  if (k === 1) return face;
+  return {
+    width: (text, size) => face.width(text, size * k),
+    draw: (page, text, o) => face.draw(page, text, { ...o, size: o.size * k }),
+  };
+}

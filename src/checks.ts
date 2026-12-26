@@ -35,7 +35,7 @@ function approxEm(s: string): number {
   return w;
 }
 
-/** PDF での行数の目安（10pt・行送り17pt・幅118mm、ぶら下げなし）。 */
+/** PDF での行数の目安（11pt・行送り17pt・幅118mm、ぶら下げなし）。 */
 export function estimateLines(text: string): { lines: number; maxLines: number; overflow: boolean } {
   const size = DIARY.textSize;
   const lines = wrapText(text, mm(CONTENT_W), (s) => approxEm(s) * size, { hang: false });

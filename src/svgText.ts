@@ -117,3 +117,13 @@ export function linesSvg(
   const label = opts.label ? ` role="img" aria-label="${opts.label.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)}"` : ' aria-hidden="true"';
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${r(opts.width)} ${r(opts.height)}" fill="${opts.color ?? 'currentColor'}"${label}><defs>${defsMarkup}</defs>${bodyMarkup}</svg>`;
 }
+
+/** 見た目の大きさをそろえる倍率（src/fontSizes.ts）を掛けた字（画面。PDF の scaledFace と同じ） */
+export function scaledOutlineFace(face: OutlineFace, k: number): OutlineFace {
+  if (k === 1) return face;
+  return {
+    width: (text, size) => face.width(text, size * k),
+    layout: (text, size) => face.layout(text, size * k),
+    sanitize: face.sanitize,
+  };
+}

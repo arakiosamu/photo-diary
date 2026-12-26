@@ -60,7 +60,7 @@ describe('PDF 書き出し', () => {
     expect(sanitizeForFont('a\nb', has)).toBe('a\nb');
   });
 
-  it('文章は縮めない（10pt・行送り17pt）。枠は8行で、あふれは知らせる', async () => {
+  it('文章は縮めない（11pt・行送り17pt）。枠は8行で、あふれは知らせる', async () => {
     const doc = await PDFDocument.create();
     const fontkit = (await import('@pdf-lib/fontkit')).default;
     doc.registerFontkit(fontkit);
@@ -68,13 +68,13 @@ describe('PDF 書き出し', () => {
     const face = pdfFontFace(f);
     expect(maxTextLines()).toBe(8);
     const normal = layoutText('あ'.repeat(200), face);
-    expect(normal).toMatchObject({ size: 10, lineGap: 17, overflow: false });
+    expect(normal).toMatchObject({ size: 11, lineGap: 17, overflow: false });
     expect(normal.lines.length).toBeLessThanOrEqual(7);
     // 行は枠の幅（118mm）の内側に収まる（句読点もぶら下げない）
-    for (const l of layoutText('あ。'.repeat(100), face).lines) expect(face.width(l, 10)).toBeLessThanOrEqual(mm(CONTENT_W) + 0.01);
+    for (const l of layoutText('あ。'.repeat(100), face).lines) expect(face.width(l, 11)).toBeLessThanOrEqual(mm(CONTENT_W) + 0.01);
     expect(layoutText(Array.from({ length: 8 }, () => 'あ').join('\n'), face).overflow).toBe(false);
     const many = layoutText(Array.from({ length: 12 }, () => 'あ').join('\n'), face);
-    expect(many).toMatchObject({ overflow: true, maxLines: 8, size: 10 });
+    expect(many).toMatchObject({ overflow: true, maxLines: 8, size: 11 });
     expect(many.lines).toHaveLength(12);
   }, 60_000);
 

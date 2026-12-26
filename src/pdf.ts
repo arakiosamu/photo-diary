@@ -1,6 +1,7 @@
 import { PDFDict, PDFDocument, PDFFont, PDFName, PDFPage, degrees, rgb, type RGB } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import { loadSubsetter } from './subset';
+import { sizeAdjust } from './fontSizes';
 import { CONTENT_W, DIARY, TARGET_DPI, effectiveDpi, FONT_ASCENT, FONT_DESCENT, PAGE_H, PAGE_W, SAFE_MM, TRIM_BOX, contentLeft, fitPhoto, maxTextLines, mm, trimTopLeftToPdf } from './layout';
 import { formatJa, formatJaShort } from './dates';
 import { planPages, type Binding, type PagePlan } from './pagination';
@@ -12,7 +13,7 @@ export { sanitizeForFont };
 import { wrapText } from './wrap';
 import type { PrintEntry } from './types';
 import type { CoverArt, Frame } from './coverDesign';
-import { GlyphCache, embeddableKind, embeddedMixedFace, fixCffFonts, fallbackFit, mixedFace, pdfFontFace, type OutlineFont, type TextFace } from './textface';
+import { scaledFace, GlyphCache, embeddableKind, embeddedMixedFace, fixCffFonts, fallbackFit, mixedFace, pdfFontFace, type OutlineFont, type TextFace } from './textface';
 import { openOutlineFont } from './hbfont';
 import type { LegacyMapId } from './legacyKana';
 
@@ -35,6 +36,8 @@ export interface BuildOptions {
   titleFontBytes?: Uint8Array | null;
   /** 日記の本文と日付のフォント。ない字は Noto Sans JP で補う */
   bodyFontBytes?: Uint8Array | null;
+  /** 本文のフォントの id（見た目の大きさをそろえる倍率を引く。src/fontSizes.ts） */
+  bodyFontId?: string;
   /** タイトル・本文のフォントにない字を、Noto Sans JP より先に補うフォント（かもめ明朝 → しっぽり明朝）。埋め込める TrueType の時だけ使う */
   titleFontFallback?: Uint8Array | null;
   bodyFontFallback?: Uint8Array | null;
@@ -98,7 +101,7 @@ export interface TextLayout {
   overflow: boolean;
 }
 
-/** 文章を本文枠の幅で折り返す。文字は縮めない（10pt・行送り17pt）。あふれるかどうかも返す。 */
+/** 文章を本文枠の幅で折り返す。文字は縮めない（11pt・行送り17pt。face はフォントごとの倍率を掛けたもの）。あふれるかどうかも返す。 */
 export function layoutText(text: string, face: Pick<TextFace, 'width'>): TextLayout {
   const size = DIARY.textSize;
   const lines = wrapText(text, mm(CONTENT_W), (s) => face.width(s, size), { hang: false });
@@ -196,11 +199,12 @@ async function prepare(opts: BuildOptions) {
   };
   // 同じフォントを本文と表紙に使う時は1つの埋め込みを分け合うので、どちらも使った字全部（used）で作る
   const cf = await face(opts.covers ? opts.titleFontBytes : null, null, titleOutline, 'title', used, opts.titleFontFallback);
-  const bf = await face(opts.bodyFontBytes, opts.bodyLegacy, bodyOutline, 'body', used, opts.bodyFontFallback);
+  // 本文（と日付）は、フォントごとの倍率で見た目の大きさをそろえる（行送り・枠はそのまま）
+  const bf = scaledFace(await face(opts.bodyFontBytes, opts.bodyLegacy, bodyOutline, 'body', used, opts.bodyFontFallback), sizeAdjust(opts.bodyFontId));
   const dayFaces = new Map<string, TextFace>();
   for (const id of dayIds) {
     const d = opts.dayFonts![id];
-    dayFaces.set(id, await face(d.bytes, d.legacy, dayOutlines.get(id)!, `body:${id}`, used, d.fallback));
+    dayFaces.set(id, scaledFace(await face(d.bytes, d.legacy, dayOutlines.get(id)!, `body:${id}`, used, d.fallback), sizeAdjust(id)));
   }
   /** その日の文章のフォント */
   const textFace = (e: PrintEntry) => (e.font && dayFaces.get(e.font)) || bf;
