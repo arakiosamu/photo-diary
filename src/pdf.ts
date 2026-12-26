@@ -176,14 +176,22 @@ async function prepare(opts: BuildOptions) {
     return kind === 'truetype' || (kind === 'cff' && !!opts.embedCff?.includes(bytes));
   };
   const notoFace = pdfFontFace(font);
-  const face = async (bytes: Uint8Array | null | undefined, legacy: unknown, outline: OutlineFont | null, key: string, chars: Set<number>, fallbackBytes?: Uint8Array | null): Promise<TextFace> => {
-    if (!(bytes && outline && !legacy && canEmbed(bytes))) return mixedFace(outline, font, metric, glyphs, key);
-    // ない字を先に補うフォント（かもめ明朝 → しっぽり明朝）。そこにもない字は Noto Sans JP
-    if (fallbackBytes && canEmbed(fallbackBytes)) {
-      const fbOutline = await openOutlineFont(fallbackBytes);
-      const fbFace = embeddedMixedFace(fbOutline, await embed(fallbackBytes, chars), notoFace, fallbackFit(fbOutline, metric));
-      return embeddedMixedFace(outline, await embed(bytes, chars), fbFace, fallbackFit(outline, fbOutline));
+  // 先に補うフォント（埋め込む。そこにもない字は Noto Sans JP）。同じファイルは1回だけ開く
+  const fallbackFaces = new Map<Uint8Array, Promise<{ face: TextFace; font: OutlineFont }>>();
+  const fallbackFace = (fb: Uint8Array, chars: Set<number>) => {
+    if (!fallbackFaces.has(fb)) {
+      fallbackFaces.set(fb, (async () => {
+        const fbOutline = await openOutlineFont(fb);
+        return { face: embeddedMixedFace(fbOutline, await embed(fb, chars), notoFace, fallbackFit(fbOutline, metric)), font: fbOutline };
+      })());
     }
+    return fallbackFaces.get(fb)!;
+  };
+  const face = async (bytes: Uint8Array | null | undefined, legacy: unknown, outline: OutlineFont | null, key: string, chars: Set<number>, fallbackBytes?: Uint8Array | null): Promise<TextFace> => {
+    // ない字を先に補うフォント（かもめ明朝 → しっぽり明朝、クッキー → もちポップ など）
+    const secondary = outline && fallbackBytes && canEmbed(fallbackBytes) ? await fallbackFace(fallbackBytes, chars) : undefined;
+    if (!(bytes && outline && !legacy && canEmbed(bytes))) return mixedFace(outline, font, metric, glyphs, key, secondary);
+    if (secondary) return embeddedMixedFace(outline, await embed(bytes, chars), secondary.face, fallbackFit(outline, secondary.font));
     return embeddedMixedFace(outline, await embed(bytes, chars), notoFace, fallbackFit(outline, metric));
   };
   // 同じフォントを本文と表紙に使う時は1つの埋め込みを分け合うので、どちらも使った字全部（used）で作る

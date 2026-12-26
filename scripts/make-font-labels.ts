@@ -3,7 +3,7 @@
 // フォントのファイル全部を画面で読まずに済むよう、名前の字だけを前もって輪郭にしておく。
 // OS のフォント（ヒラギノ明朝）はデータを使わない（画面では CSS の文字で描く）。
 import { readFileSync, writeFileSync } from 'node:fs';
-import { BODY_FONTS, TITLE_FONTS, type TitleFontDef } from '../src/titleFonts';
+import { BODY_FONTS, TITLE_FONTS, findFont, type TitleFontDef } from '../src/titleFonts';
 import { openBodyOutline } from '../src/bodyFont';
 import { openOutlineFont } from '../src/hbfont';
 import { outlineFace, type OutlineFace } from '../src/svgText';
@@ -25,7 +25,7 @@ const main = async () => {
     if (got) return got;
     const extra = def.legacy?.extra;
     const font = await openBodyOutline(fontFile(def.file!), def.legacy ? { map: def.legacy.map, extra: extra ? { bytes: fontFile(extra.file), map: extra.map } : undefined } : null);
-    const fb = def.fallbackId ? all.get(def.fallbackId) : undefined;
+    const fb = def.fallbackId ? findFont(def.fallbackId) : undefined;
     let face: OutlineFace;
     if (fb && font) {
       const s = await faceOf(fb);

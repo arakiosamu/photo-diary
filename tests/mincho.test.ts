@@ -7,7 +7,7 @@ import { embeddableKind } from '../src/textface';
 import { openBodyOutline } from '../src/bodyFont';
 import { outlineFace } from '../src/svgText';
 import { collectionFace, faceByPostScriptName, isCollection, postScriptName } from '../src/fontFile';
-import { BODY_FONTS, TITLE_FONTS } from '../src/titleFonts';
+import { BODY_FONTS, FALLBACK_FONTS, TITLE_FONTS, findFont } from '../src/titleFonts';
 import { sampleEntries } from '../scripts/sample-data';
 import type { OutlineFont } from '../src/textface';
 
@@ -156,5 +156,37 @@ describe('同じフォントを本文と表紙に', () => {
     const { bytes } = await buildDiaryPdf({ ...base, covers: true, title: '表題の字', entries, bodyFontBytes: shippori, titleFontBytes: shippori });
     const names = (await fontsOf(bytes)).map((f) => f.name);
     expect(names.filter((n) => n.includes('ShipporiMincho'))).toHaveLength(1);
+  }, 120_000);
+});
+
+describe('漢字のないフォントの補い（見た目の近いフォントで）', () => {
+  it('補い先はどれも、漢字入りで埋め込める TrueType。補うためだけのフォントは一覧に出さない', () => {
+    const expected: Record<string, string> = { flop: 'zenmaru', aiko: 'hachimaru', cookieB: 'mochiy', amayadori: 'zenmaru', cinetime: 'klee', sakura: 'mochiy', cookie: 'mochiy', kohaku: 'yusei', kamome: 'shippori' };
+    for (const [id, fb] of Object.entries(expected)) {
+      const def = findFont(id)!;
+      expect(def.fallbackId).toBe(fb);
+      const target = findFont(fb)!;
+      expect(embeddableKind(extra(target.file!))).toBe('truetype');
+    }
+    for (const f of FALLBACK_FONTS) {
+      expect(BODY_FONTS.some((b) => b.id === f.id) || TITLE_FONTS.some((t) => t.id === f.id)).toBe(false);
+      expect(embeddableKind(extra(f.file!))).toBe('truetype');
+    }
+    for (const id of ['zenmaru', 'hachimaru', 'yusei']) {
+      expect(BODY_FONTS.some((f) => f.id === id)).toBe(true);
+      expect(TITLE_FONTS.some((f) => f.id === id)).toBe(true);
+    }
+  });
+
+  it('PDF: 輪郭で描くフォント（クッキー B）にない漢字は、もちポップのサブセットで描く（Noto Sans JP の字ではなく）', async () => {
+    const entries = sampleEntries(1).map((e) => ({ ...e, photo: undefined, text: 'きょうは雪の日。' }));
+    const { bytes } = await buildDiaryPdf({ ...base, entries, bodyFontBytes: extra('CookieandCream-B.otf'), bodyFontFallback: extra('MochiyPopOne-Regular.ttf') });
+    expect((await fontsOf(bytes)).some((f) => /^[A-Z]{6}\+MochiyPopOne/.test(f.name))).toBe(true);
+  }, 120_000);
+
+  it('PDF: 古い Mac のかなフォント（CinemaTime）の、かな以外は Klee One で描く', async () => {
+    const entries = sampleEntries(1).map((e) => ({ ...e, photo: undefined, text: 'きょうは雪。カタカナ 12' }));
+    const { bytes } = await buildDiaryPdf({ ...base, entries, bodyFontBytes: extra('CINETIME.TTF'), bodyLegacy: { map: 'cinetime' }, bodyFontFallback: extra('KleeOne-Regular.ttf') });
+    expect((await fontsOf(bytes)).some((f) => /^[A-Z]{6}\+KleeOne/.test(f.name))).toBe(true);
   }, 120_000);
 });

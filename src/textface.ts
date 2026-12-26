@@ -260,9 +260,11 @@ export function mixedFace(
   metric: MetricFont,
   cache: GlyphCache,
   cacheKey: string,
+  secondary?: { face: TextFace; font: OutlineFont },
 ): TextFace {
   if (!primary) return pdfFontFace(fallback);
-  const fit = fallbackFit(primary, metric);
+  // 先に補うフォント（secondary。クッキー → もちポップ など）があれば、ない字はそちらで描く（太らせない）
+  const fit = secondary ? { ...fallbackFit(primary, secondary.font), stroke: 0 } : fallbackFit(primary, metric);
   const has = (cp: number) => cp > 0x20 && primary.hasGlyphForCodePoint(cp);
   type Run = { outline: boolean; text: string };
   const runs = (text: string): Run[] => {
@@ -279,7 +281,7 @@ export function mixedFace(
   };
   const upm = primary.unitsPerEm;
   const runWidth = (r: Run, size: number) => {
-    if (!r.outline) return fallback.widthOfTextAtSize(r.text, size * fit.scale);
+    if (!r.outline) return secondary ? secondary.face.width(r.text, size * fit.scale) : fallback.widthOfTextAtSize(r.text, size * fit.scale);
     let w = 0;
     for (const ch of r.text) w += primary.glyphForCodePoint(ch.codePointAt(0)!).advanceWidth;
     return (w * size) / upm;
@@ -309,6 +311,13 @@ export function mixedFace(
         } else {
           const fs = o.size * fit.scale;
           const off = fit.dy * o.size;
+          if (secondary) {
+            secondary.face.draw(page, r.text, { x: vertical ? x + off : x, y: vertical ? y : y + off, size: fs, color: o.color, rotate: o.rotate });
+            const w = secondary.face.width(r.text, fs);
+            if (vertical) y -= w;
+            else x += w;
+            continue;
+          }
           if (fit.stroke > 0) {
             // 塗りと縁取りで太らせる（文字は文字のまま。Tr はテキスト状態なので q/Q で戻す）
             page.pushOperators(pushGraphicsState(), setTextRenderingMode(TextRenderingMode.FillAndOutline), setLineWidth(fit.stroke * o.size), setStrokingColor(o.color));

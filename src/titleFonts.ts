@@ -18,8 +18,8 @@ export interface TitleFontDef {
   /** ない字を補うフォント（今は Noto Sans JP だけ） */
   fallback?: 'noto';
   /**
-   * ない字を先に補うフォントの id（同じ表の中）。そこにもない字は Noto Sans JP で補う。
-   * かもめ明朝（漢字・数字がない）を、しっぽり明朝で補うため（明朝の中にゴシックの漢字が混ざらないように）
+   * ない字を先に補うフォントの id（findFont で引く。FALLBACK_FONTS のものでもよい）。そこにもない字は Noto Sans JP で補う。
+   * 漢字のないフォントを、見た目の近い漢字入りのフォントで補うため（かもめ明朝 → しっぽり明朝、クッキー → もちポップ など）
    */
   fallbackId?: string;
   /**
@@ -37,6 +37,22 @@ export interface TitleFontDef {
   legacy?: { map: LegacyMapId; extra?: { id: string; label: string; file: string; map: LegacyMapId } };
 }
 
+/** 丸ゴシックと手書き風（本文とタイトルの両方で選べる。ほかのフォントの漢字を補うのにも使う） */
+const ROUND_FONTS: TitleFontDef[] = [
+  { id: 'zenmaru', label: 'Zen丸ゴシック', file: 'ZenMaruGothic-Medium.ttf', note: 'やさしく上品な丸ゴシック' },
+  { id: 'hachimaru', label: 'はちまるポップ', file: 'HachiMaruPop-Regular.ttf', note: '丸文字の手書き風。いちばんかわいい' },
+  { id: 'yusei', label: '油性マジック', file: 'YuseiMagic-Regular.ttf', note: 'マジックで書いたような、手作り感のある字' },
+];
+
+/**
+ * 漢字などを補うためだけのフォント（一覧には出さない）。漢字のないフォントの fallbackId から使う。
+ * そのフォントと太さ・丸み・手書き感の近いものを選んである（README の表）
+ */
+export const FALLBACK_FONTS: TitleFontDef[] = [
+  { id: 'mochiy', label: 'もちポップ', file: 'MochiyPopOne-Regular.ttf', note: '' },
+  { id: 'klee', label: 'Klee One', file: 'KleeOne-Regular.ttf', note: '' },
+];
+
 /** 明朝体（本文とタイトルの両方で選べる） */
 const MINCHO_FONTS: TitleFontDef[] = [
   { id: 'shippori', label: 'しっぽり明朝', file: 'ShipporiMincho-Regular.ttf', note: 'やわらかく古風な明朝' },
@@ -52,8 +68,9 @@ const MINCHO_FONTS: TitleFontDef[] = [
 export const TITLE_FONTS: TitleFontDef[] = [
   { id: 'os', label: 'OSのフォント', file: null, note: 'ふつうのゴシック（PDFはNoto Sans JP）' },
   { id: 'asago', label: 'あさご本丸ゴシック', file: 'asago-honmaru-gothic.otf', note: '丸みのある、やわらかく親しみやすいゴシック' },
-  { id: 'cookie', label: 'クッキーあんどクリーム', file: 'CookieandCream-U.otf', note: 'ころんと丸い、ポップな手書き風。漢字はNoto Sans JP' },
-  { id: 'kohaku', label: 'こはくとう', file: 'Kohakutou-U.otf', note: '筆で書いたような強弱のある、レトロなかな。漢字と数字はNoto Sans JP' },
+  { id: 'cookie', label: 'クッキーあんどクリーム', file: 'CookieandCream-U.otf', fallbackId: 'mochiy', note: 'ころんと丸い、ポップな手書き風。漢字はもちポップ' },
+  { id: 'kohaku', label: 'こはくとう', file: 'Kohakutou-U.otf', fallbackId: 'yusei', note: '筆で書いたような強弱のある、レトロなかな。漢字と数字は油性マジック' },
+  ...ROUND_FONTS,
   ...MINCHO_FONTS,
 ];
 
@@ -68,18 +85,25 @@ export const DEFAULT_TITLE_FONT = 'os';
  */
 export const BODY_FONTS: TitleFontDef[] = [
   { id: 'default', label: 'デフォルト', file: null, note: 'ふつうのゴシック（Noto Sans JP）' },
-  { id: 'flop', label: 'フロップデザインフォント', file: 'flop-design-web.otf', note: '線の端が丸い、素直でやさしい手書き風。漢字と句読点はゴシック' },
-  { id: 'aiko', label: 'Aiko', file: 'AikoWeb.otf', note: '細くかろやかな手書き風。漢字と句読点はNoto Sans JP' },
-  { id: 'cookieB', label: 'クッキーあんどクリーム B', file: 'CookieandCream-B.otf', note: 'ころんと太い、元気な手書き風。漢字はNoto Sans JP' },
-  { id: 'amayadori', label: 'AMAYADORI', file: 'AMAYA48.TTF', legacy: { map: 'amayadori' }, note: '太い縦線と細い横線の、レトロでおしゃれなかな。かな以外はNoto Sans JP' },
-  { id: 'cinetime', label: 'CinemaTime', file: 'CINETIME.TTF', legacy: { map: 'cinetime' }, note: '細い直線の、映画の字幕のようなレトロなかな。かな以外はNoto Sans JP' },
+  { id: 'flop', label: 'フロップデザインフォント', file: 'flop-design-web.otf', fallbackId: 'zenmaru', note: '線の端が丸い、素直でやさしい手書き風。漢字と句読点はZen丸ゴシック' },
+  { id: 'aiko', label: 'Aiko', file: 'AikoWeb.otf', fallbackId: 'hachimaru', note: '細くかろやかな手書き風。漢字と句読点ははちまるポップ' },
+  { id: 'cookieB', label: 'クッキーあんどクリーム B', file: 'CookieandCream-B.otf', fallbackId: 'mochiy', note: 'ころんと太い、元気な手書き風。漢字はもちポップ' },
+  { id: 'amayadori', label: 'AMAYADORI', file: 'AMAYA48.TTF', legacy: { map: 'amayadori' }, fallbackId: 'zenmaru', note: '太い縦線と細い横線の、レトロでおしゃれなかな。かな以外はZen丸ゴシック' },
+  { id: 'cinetime', label: 'CinemaTime', file: 'CINETIME.TTF', legacy: { map: 'cinetime' }, fallbackId: 'klee', note: '細い直線の、映画の字幕のようなレトロなかな。かな以外はKlee One' },
   {
     id: 'sakura', label: 'SAKURA', file: 'SAKURAh.TTF',
     legacy: { map: 'sakuraKana', extra: { id: 'sakuraAlp', label: 'SAKURA（英字）', file: 'SAKURA.TTF', map: 'sakuraAlp' } },
-    note: '太く丸い線の、ポップで元気なかなと英字。カタカナ・漢字はNoto Sans JP',
+    fallbackId: 'mochiy',
+    note: '太く丸い線の、ポップで元気なかなと英字。カタカナ・漢字はもちポップ',
   },
+  ...ROUND_FONTS,
   ...MINCHO_FONTS,
 ];
+
+/** id からフォントの定義を引く（本文・タイトル・補うためだけのフォントのどれでも） */
+export function findFont(id: string): TitleFontDef | undefined {
+  return BODY_FONTS.find((f) => f.id === id) ?? TITLE_FONTS.find((f) => f.id === id) ?? FALLBACK_FONTS.find((f) => f.id === id);
+}
 
 export const DEFAULT_BODY_FONT = 'default';
 
