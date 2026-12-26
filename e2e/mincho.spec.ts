@@ -80,15 +80,15 @@ test('明朝体: フォントの一覧に特徴の1文。かもめ明朝は漢�
   for (const [id, note] of [
     ['shippori', 'やわらかく古風な明朝'],
     ['bizudp', 'すっきり読みやすい明朝'],
-    ['kamome', 'かなは手書き風、漢字と数字はしっぽり明朝'],
+    ['kamome', '筆で書いたような、しなやかな明朝'],
     ['hiragino', '端正で品のある、本や雑誌でおなじみの明朝'],
-    ['flop', '線の端が丸い、素直でやさしい手書き風。漢字と句読点はZen丸ゴシック'],
-    ['amayadori', '太い縦線と細い横線の、レトロでおしゃれなかな。かな以外はZen丸ゴシック'],
+    ['flop', '線の端が丸い、素直でやさしい手書き風'],
+    ['amayadori', '太い縦線と細い横線の、レトロでおしゃれなかな'],
     ['zenmaru', 'やさしく上品な丸ゴシック'],
     ['hachimaru', '丸文字の手書き風。いちばんかわいい'],
     ['yusei', 'マジックで書いたような、手作り感のある字'],
-    ['cinetime', '細い直線の、映画の字幕のようなレトロなかな。かな以外はKlee One'],
-    ['sakura', '太く丸い線の、ポップで元気なかなと英字。カタカナ・漢字はもちポップ'],
+    ['cinetime', '細い直線の、映画の字幕のようなレトロなかな'],
+    ['sakura', '太く丸い線の、ポップで元気な字'],
   ]) await expect(sheet.locator(`[data-value="${id}"] .fp-note`)).toHaveText(note);
   await expect(sheet.locator('[data-value="kamome"] .fp-art')).toBeAttached();
   await expect(sheet.locator('[data-value="hiragino"] .fp-name')).toHaveCSS('font-family', /Hiragino Mincho ProN/);
@@ -98,7 +98,7 @@ test('明朝体: フォントの一覧に特徴の1文。かもめ明朝は漢�
   await page.screenshot({ path: `${SHOTS}/mincho-picker-phone.png` });
   await sheet.locator('[data-value="kamome"]').click();
   await expect(sheet).toHaveCount(0);
-  await expect(page.locator('#day-font .fp-note')).toHaveText('かなは手書き風、漢字と数字はしっぽり明朝');
+  await expect(page.locator('#day-font .fp-note')).toHaveText('筆で書いたような、しなやかな明朝');
 
   // プレビュー: かもめ明朝の字（p）と、しっぽり明朝で補った字（s）の両方
   const preview = page.locator('.text-preview svg');
@@ -264,7 +264,7 @@ test('iPad（WebKit）の縦と横: フォントの一覧・入力・プレビ�
   await page.setViewportSize({ width: 810, height: 1080 });
   await page.goto('./#/export');
   await page.locator('#title-font').click();
-  await expect(page.locator('.font-sheet [data-value="kohaku"] .fp-note')).toHaveText('筆で書いたような強弱のある、レトロなかな。漢字と数字は油性マジック');
+  await expect(page.locator('.font-sheet [data-value="kohaku"] .fp-note')).toHaveText('筆で書いたような強弱のある、レトロなかな');
   await page.locator('.fp-list').evaluate((el) => { el.scrollTop = 0; });
   await page.screenshot({ path: `${SHOTS}/font-notes-ipad-title.png` });
 });

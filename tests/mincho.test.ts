@@ -51,6 +51,8 @@ describe('明朝体のフォント', () => {
       expect(f.note.length).toBeLessThanOrEqual(40);
       // 説明は見た目の言葉で（出所や技術的な言い方は書かない）
       expect(f.note).not.toMatch(/古いMac|1バイト|標準|Chrome|OFL/);
+      // 補いの注記（「漢字は○○」など）も書かない
+      expect(f.note).not.toMatch(/補|Noto|漢字は|漢字と|以外は|PDF/);
     }
     const hira = BODY_FONTS.find((f) => f.id === 'hiragino')!;
     expect(hira.file).toBeNull();

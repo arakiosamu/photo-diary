@@ -57,7 +57,7 @@ export const FALLBACK_FONTS: TitleFontDef[] = [
 const MINCHO_FONTS: TitleFontDef[] = [
   { id: 'shippori', label: 'しっぽり明朝', file: 'ShipporiMincho-Regular.ttf', note: 'やわらかく古風な明朝' },
   { id: 'bizudp', label: 'BIZ UDP明朝', file: 'BIZUDPMincho-Regular.ttf', note: 'すっきり読みやすい明朝' },
-  { id: 'kamome', label: 'かもめ明朝', file: 'KamomeMincho-Free.ttf', fallbackId: 'shippori', note: 'かなは手書き風、漢字と数字はしっぽり明朝' },
+  { id: 'kamome', label: 'かもめ明朝', file: 'KamomeMincho-Free.ttf', fallbackId: 'shippori', note: '筆で書いたような、しなやかな明朝' },
   {
     id: 'hiragino', label: 'ヒラギノ明朝', file: null, fallbackId: 'shippori',
     system: { family: 'Hiragino Mincho ProN', postscript: 'HiraMinProN-W3' },
@@ -66,10 +66,10 @@ const MINCHO_FONTS: TitleFontDef[] = [
 ];
 
 export const TITLE_FONTS: TitleFontDef[] = [
-  { id: 'os', label: 'OSのフォント', file: null, note: 'ふつうのゴシック（PDFはNoto Sans JP）' },
+  { id: 'os', label: 'OSのフォント', file: null, note: 'ふつうのゴシック' },
   { id: 'asago', label: 'あさご本丸ゴシック', file: 'asago-honmaru-gothic.otf', note: '丸みのある、やわらかく親しみやすいゴシック' },
-  { id: 'cookie', label: 'クッキーあんどクリーム', file: 'CookieandCream-U.otf', fallbackId: 'mochiy', note: 'ころんと丸い、ポップな手書き風。漢字はもちポップ' },
-  { id: 'kohaku', label: 'こはくとう', file: 'Kohakutou-U.otf', fallbackId: 'yusei', note: '筆で書いたような強弱のある、レトロなかな。漢字と数字は油性マジック' },
+  { id: 'cookie', label: 'クッキーあんどクリーム', file: 'CookieandCream-U.otf', fallbackId: 'mochiy', note: 'ころんと丸い、ポップな手書き風' },
+  { id: 'kohaku', label: 'こはくとう', file: 'Kohakutou-U.otf', fallbackId: 'yusei', note: '筆で書いたような強弱のある、レトロなかな' },
   ...ROUND_FONTS,
   ...MINCHO_FONTS,
 ];
@@ -80,21 +80,21 @@ export const DEFAULT_TITLE_FONT = 'os';
  * 日記の本文と日付のフォントの候補。
  * フォントを足すには、ファイルを public/fonts/extra/ に置き、ここに1行足す（表示名・ファイル・補うフォント・説明）。
  * 足す前に `npx tsx scripts/check-font-cmap.ts <ファイル>` で、かなが Unicode の位置にあるか確かめる。
- * 例: { id: 'example', label: '例のフォント', file: 'Example.otf', fallback: 'noto', note: 'かな・英数字のみ。漢字は Noto Sans JP で補う' },
+ * 例: { id: 'example', label: '例のフォント', file: 'Example.otf', fallback: 'noto', note: '丸くやさしい手書き風' },
  * かなが英数字の位置にある古い Mac のフォントは、src/legacyKana.ts に対応表を足して legacy に書く。
  */
 export const BODY_FONTS: TitleFontDef[] = [
-  { id: 'default', label: 'デフォルト', file: null, note: 'ふつうのゴシック（Noto Sans JP）' },
-  { id: 'flop', label: 'フロップデザインフォント', file: 'flop-design-web.otf', fallbackId: 'zenmaru', note: '線の端が丸い、素直でやさしい手書き風。漢字と句読点はZen丸ゴシック' },
-  { id: 'aiko', label: 'Aiko', file: 'AikoWeb.otf', fallbackId: 'hachimaru', note: '細くかろやかな手書き風。漢字と句読点ははちまるポップ' },
-  { id: 'cookieB', label: 'クッキーあんどクリーム B', file: 'CookieandCream-B.otf', fallbackId: 'mochiy', note: 'ころんと太い、元気な手書き風。漢字はもちポップ' },
-  { id: 'amayadori', label: 'AMAYADORI', file: 'AMAYA48.TTF', legacy: { map: 'amayadori' }, fallbackId: 'zenmaru', note: '太い縦線と細い横線の、レトロでおしゃれなかな。かな以外はZen丸ゴシック' },
-  { id: 'cinetime', label: 'CinemaTime', file: 'CINETIME.TTF', legacy: { map: 'cinetime' }, fallbackId: 'klee', note: '細い直線の、映画の字幕のようなレトロなかな。かな以外はKlee One' },
+  { id: 'default', label: 'デフォルト', file: null, note: 'くせのない、すっきりしたゴシック' },
+  { id: 'flop', label: 'フロップデザインフォント', file: 'flop-design-web.otf', fallbackId: 'zenmaru', note: '線の端が丸い、素直でやさしい手書き風' },
+  { id: 'aiko', label: 'Aiko', file: 'AikoWeb.otf', fallbackId: 'hachimaru', note: '細くかろやかな手書き風' },
+  { id: 'cookieB', label: 'クッキーあんどクリーム B', file: 'CookieandCream-B.otf', fallbackId: 'mochiy', note: 'ころんと太い、元気な手書き風' },
+  { id: 'amayadori', label: 'AMAYADORI', file: 'AMAYA48.TTF', legacy: { map: 'amayadori' }, fallbackId: 'zenmaru', note: '太い縦線と細い横線の、レトロでおしゃれなかな' },
+  { id: 'cinetime', label: 'CinemaTime', file: 'CINETIME.TTF', legacy: { map: 'cinetime' }, fallbackId: 'klee', note: '細い直線の、映画の字幕のようなレトロなかな' },
   {
     id: 'sakura', label: 'SAKURA', file: 'SAKURAh.TTF',
     legacy: { map: 'sakuraKana', extra: { id: 'sakuraAlp', label: 'SAKURA（英字）', file: 'SAKURA.TTF', map: 'sakuraAlp' } },
     fallbackId: 'mochiy',
-    note: '太く丸い線の、ポップで元気なかなと英字。カタカナ・漢字はもちポップ',
+    note: '太く丸い線の、ポップで元気な字',
   },
   ...ROUND_FONTS,
   ...MINCHO_FONTS,
