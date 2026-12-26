@@ -88,16 +88,28 @@ python3 scripts/check_pdf.py some.pdf --binding perfect --covers
 ## フォント
 
 - `public/fonts/NotoSansJP-Regular.ttf` は Noto Sans JP（SIL Open Font License 1.1、`public/fonts/OFL.txt`）です。PDF には使った文字だけのサブセットを埋め込みます。
-- 書き出し画面で、表紙のタイトルと期間のフォント（OSのフォント／あさご本丸ゴシック／クッキーあんどクリーム／こはくとう）と、本文と日付のフォント（デフォルト／フロップデザインフォント／Aiko／クッキーあんどクリーム B／AMAYADORI／CinemaTime／SAKURA）を別々に選べます。ファイルは `public/fonts/extra/` にあり、選んだものだけを読み込みます。選択は端末に覚えます。
-- 記録の画面で、その日の文章のフォントを選べます（上の本文フォントの7種類から。選ばない日は、書き出し画面の本文フォント）。選んだフォントは、その日の JSON の `font` に入れてドライブに保存します（中継のコードは変えていません。前の版の記録は `font` がなく、本文フォントで描きます）。
+- 書き出し画面で、表紙のタイトルと期間のフォント（OSのフォント／あさご本丸ゴシック／クッキーあんどクリーム／こはくとう）と、本文と日付のフォント（デフォルト／フロップデザインフォント／Aiko／クッキーあんどクリーム B／AMAYADORI／CinemaTime／SAKURA）を別々に選べます。どちらにも明朝体（しっぽり明朝／BIZ UDP明朝／かもめ明朝／ヒラギノ明朝）があります。ファイルは `public/fonts/extra/` にあり、選んだものだけを読み込みます。選択は端末に覚えます。
+- 記録の画面で、その日の文章のフォントを選べます（上の本文フォントから。選ばない日は、書き出し画面の本文フォント）。選んだフォントは、その日の JSON の `font` に入れてドライブに保存します（中継のコードは変えていません。前の版の記録は `font` がなく、本文フォントで描きます）。
   - 入力欄は Noto Sans JP のままです。選んだフォントでの見え方は、入力欄の下のプレビューに出します。一覧の文章の先頭と、書き出し画面の見本も同じ描き方です。
   - 画面での描き方は PDF と同じです。対応表（古い Mac のかなフォント）を通した字形の輪郭を SVG で描き、ない字は Noto Sans JP の輪郭で補います。折り返しも PDF と同じです（`src/svgText.ts`）。Noto Sans JP（約5.7MB）は、最初に描く時に1回だけ読みます。
   - 一覧は、中継（version 3）の一覧が返すその日のフォントで描きます。中継が古い版（version 2）の時は、一覧にフォントが入らないので、「開いたことのある日」と「この端末で保存した日」のフォントで描きます（端末に覚えます）。
+- フォントは、ボタンを押すと下から出る一覧で選びます（`src/fontPicker.ts`）。各行は、フォントの名前（そのフォントの字で）と、特徴の1文（薄い灰色）です。名前の字は、フォントのファイルを読まずに済むよう、前もって輪郭にしてあります（`npm run font-labels` で `src/fontLabels.ts` を作ります。フォントを足した時は作り直します）。ヒラギノ明朝の名前だけは CSS の文字です。
 - 「OSのフォント」と「デフォルト」は、PDF では Noto Sans JP を使います（ブラウザからは OS のフォントファイルを読めないため）。
 - 選んだフォントにない字（漢字・数字・句読点など）は、1文字ずつ Noto Sans JP で補います。補う字は、選んだフォントのかなの字面に合わせて大きさと高さを調整し、太いフォント（OS/2 の太さが 400 より大きい）では細い縁取りで太らせます。
-- 選んだフォントの字は、PDF ではアウトライン（図形）にして描きます。これらは CFF の OpenType で、pdf-lib では種類の食い違いなく埋め込めないためです（製本直送.com も、埋め込めないフォントはアウトライン化するよう案内しています）。同じ字は1回だけ図形にして使い回します。輪郭は HarfBuzz（harfbuzzjs）で取り出します。
+- 明朝体（しっぽり明朝・BIZ UDP明朝・かもめ明朝）は TrueType で、使用許諾が埋め込みを許すので、PDF には使った字だけのサブセットをフォントとして埋め込みます（`src/textface.ts` の `embeddedMixedFace`）。同じファイルを本文と表紙の両方に使う時は、1つの埋め込みを分け合います。
+- 上の明朝体以外のフォントの字は、PDF ではアウトライン（図形）にして描きます。これらは CFF の OpenType で、pdf-lib では種類の食い違いなく埋め込めないためです（製本直送.com も、埋め込めないフォントはアウトライン化するよう案内しています）。同じ字は1回だけ図形にして使い回します。輪郭は HarfBuzz（harfbuzzjs）で取り出します。
 - フォントの置き場所を変える時は、config.json に `fontBaseUrl`（例: `"./fonts/extra/"`）か、`titleFonts`（`{"asago": "https://…/asago.otf"}` のようにフォントの ID ごとの URL）を書きます。
 - フロップデザインフォントWEB.otf は、漢字6720字と「。、」「」」に字の番号はありますが輪郭が空です。そのため、これらは Noto Sans JP で補っています。
+
+### 明朝体
+
+- しっぽり明朝（`ShipporiMincho-Regular.ttf`、`public/fonts/extra/OFL-ShipporiMincho.txt`）と BIZ UDP明朝（`BIZUDPMincho-Regular.ttf`、`public/fonts/extra/OFL-BIZUDPMincho.txt`）は SIL Open Font License 1.1 です（google/fonts の ofl/shipporimincho・ofl/bizudpmincho から）。どちらも漢字を含みます。
+- かもめ明朝フリー版（`KamomeMincho-Free.ttf`）は、かな・記号・全角英字の367字（漢字4字）だけです。ない字（漢字・数字・半角英字など）は、Noto Sans JP ではなく、しっぽり明朝で補います（画面も PDF も。しっぽり明朝にもない字は Noto Sans JP）。かもめ明朝を選ぶと、しっぽり明朝も読みます。
+- ヒラギノ明朝は OS のフォントです。**フォントのファイルはリポジトリに入れず、ビルドにも含めません。**
+  - 画面は CSS の `font-family: "Hiragino Mincho ProN"` で描きます（iPad・Mac）。入っていない端末では、しっぽり明朝で見せます。
+  - PDF は、Mac の Chrome で Local Font Access API（`window.queryLocalFonts`）から HiraMinProN-W3 を読み、使った字だけを埋め込みます（CFF のまま。CIDFontType0・FontFile3/OpenType。fsType 8 で埋め込みは許されています）。ファイルが TTC の時は、その書体だけを取り出します（`src/fontFile.ts`）。
+  - 権限を断った時・API がないブラウザ（iPad の Safari など）では、書き出す前に「ヒラギノ明朝はMacのChromeでだけ書き出せます。しっぽり明朝で代わりに書き出しますか？」とたずねます。黙って差し替えません。
+  - `npm run sample-pdf` は、この Mac に `/System/Library/Fonts/ヒラギノ明朝 ProN.ttc` がある時だけヒラギノ明朝の見本を作ります（artifacts/ はコミットしません）。
 
 ### 古い Mac のかなフォント（AMAYADORI・CinemaTime・SAKURA）
 

@@ -1,8 +1,9 @@
 // 見本PDFを作る: npm run sample-pdf
 //   artifacts/sample-set{1,2,3}.pdf … 無線綴じ・表紙自動コース。表紙と裏表紙の組み合わせの案ごと（写真は明るさ補正あり）
 //   artifacts/sample-saddle.pdf      … 中綴じ・表紙不要コース（補正なし）
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { BODY_FONTS, TITLE_FONTS } from '../src/titleFonts';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { BODY_FONTS, TITLE_FONTS, type TitleFontDef } from '../src/titleFonts';
+import { faceByPostScriptName } from '../src/fontFile';
 import jpeg from 'jpeg-js';
 import { buildDiaryPdf, type BuildOptions } from '../src/pdf';
 import { applyLut, brightenLut, DEFAULT_BRIGHTEN } from '../src/color';
@@ -23,6 +24,40 @@ const KANA_CHECK = [
   'カタカナ 漢字 ABC xyz 123 ！',
 ].join('\n');
 mkdirSync('artifacts', { recursive: true });
+
+// ヒラギノ明朝は、この Mac のファイルから読む（リポジトリには入れない。見本PDFは artifacts/ に置くだけで、コミットしない）
+const HIRAGINO = '/System/Library/Fonts/ヒラギノ明朝 ProN.ttc';
+const fileCache = new Map<string, Uint8Array>();
+/** 同じファイルは同じ配列にする（アプリと同じ。本文と表紙で1つの埋め込みを分け合う） */
+const fileBytes = (f: string) => {
+  if (!fileCache.has(f)) fileCache.set(f, new Uint8Array(readFileSync(`public/fonts/extra/${f}`)));
+  return fileCache.get(f)!;
+};
+let hiraginoFace: Uint8Array | null | undefined;
+const cffToEmbed: Uint8Array[] = [];
+/** フォントのファイル（OS のフォントは、この Mac にあれば取り出す。なければ undefined で見本を作らない） */
+const bytesFor = (def: TitleFontDef): Uint8Array | null | undefined => {
+  if (def.system) {
+    if (!existsSync(HIRAGINO)) return undefined;
+    if (hiraginoFace === undefined) {
+      hiraginoFace = faceByPostScriptName(new Uint8Array(readFileSync(HIRAGINO)), def.system.postscript);
+      if (hiraginoFace) cffToEmbed.push(hiraginoFace);
+    }
+    return hiraginoFace ?? undefined;
+  }
+  return def.file ? fileBytes(def.file) : null;
+};
+/** 先に補うフォント（かもめ明朝 → しっぽり明朝） */
+const fallbackFor = (list: TitleFontDef[], def: TitleFontDef) => {
+  const fb = def.fallbackId && !def.system ? list.find((f) => f.id === def.fallbackId) : undefined;
+  return fb?.file ? fileBytes(fb.file) : null;
+};
+const MINCHO_IDS = ['shippori', 'bizudp', 'kamome', 'hiragino'];
+const MINCHO_TEXTS = [
+  'かもめ明朝で書く。2026年12月21日、雨のち晴れ。ABCも123も、しっぽり明朝で補う。',
+  '朝から雪。駅までの道で、子どもたちが小さな雪だるまを3つ作っていた。気温は-2℃。',
+  'きょうは いちにち しずかな ひ。ほんを よんで、おちゃを のんだ。',
+];
 
 const lut = brightenLut(DEFAULT_BRIGHTEN);
 const brighten = async (bytes: Uint8Array) => {
@@ -85,15 +120,31 @@ const variants = [
     coverArt: { front: art(key), back: art(key) },
     transformPhoto: undefined,
   })),
+  // 明朝体の見本: フォントごとに3日分（漢字と数字の混じった文。表紙の文字も同じフォント）
+  ...BODY_FONTS.filter((f) => MINCHO_IDS.includes(f.id) && bytesFor(f) !== undefined).map((f) => ({
+    file: `artifacts/sample-mincho-${f.id}.pdf`,
+    label: `明朝体: ${f.label}`,
+    binding: 'saddle' as const,
+    covers: true,
+    coverArt: { front: art('E'), back: art('D') },
+    transformPhoto: undefined,
+    title: `${f.label}の写真日記 2026`,
+    entries: entries.slice(0, 3).map((e, i) => ({ ...e, text: MINCHO_TEXTS[i] })),
+    bodyFontBytes: bytesFor(f),
+    bodyFontFallback: fallbackFor(BODY_FONTS, f),
+    titleFontBytes: bytesFor(TITLE_FONTS.find((t) => t.id === f.id)!),
+    titleFontFallback: fallbackFor(TITLE_FONTS, f),
+  })),
   // 本文のフォントごとの見本（表紙なし・中綴じ）
-  ...BODY_FONTS.map((f) => ({
+  ...BODY_FONTS.filter((f) => bytesFor(f) !== undefined).map((f) => ({
     file: `artifacts/body-${f.id}.pdf`,
     label: `本文のフォント: ${f.label}`,
     binding: 'saddle' as const,
     covers: false,
     coverArt: undefined,
     transformPhoto: undefined,
-    bodyFontBytes: f.file ? new Uint8Array(readFileSync(`public/fonts/extra/${f.file}`)) : null,
+    bodyFontBytes: bytesFor(f),
+    bodyFontFallback: fallbackFor(BODY_FONTS, f),
     bodyLegacy: f.legacy
       ? { map: f.legacy.map, extra: f.legacy.extra ? { bytes: new Uint8Array(readFileSync(`public/fonts/extra/${f.legacy.extra.file}`)), map: f.legacy.extra.map } : undefined }
       : null,
@@ -101,7 +152,7 @@ const variants = [
     extraEntries: [{ date: '2026-12-17', text: KANA_CHECK }],
   })),
   // 表紙のフォントごとの見本（案1）
-  ...TITLE_FONTS.map((f) => ({
+  ...TITLE_FONTS.filter((f) => bytesFor(f) !== undefined).map((f) => ({
     file: `artifacts/font-${f.id}.pdf`,
     label: `表紙のフォント: ${f.label}`,
     binding: 'perfect' as const,
@@ -109,7 +160,8 @@ const variants = [
     coverArt: { front: art('E'), back: art('D') },
     transformPhoto: undefined,
     title: 'まいにちの写真日記 2026',
-    titleFontBytes: f.file ? new Uint8Array(readFileSync(`public/fonts/extra/${f.file}`)) : null,
+    titleFontBytes: bytesFor(f),
+    titleFontFallback: fallbackFor(TITLE_FONTS, f),
   })),
   {
     // 日ごとの文章のフォント: 7日それぞれ別のフォント（本の本文フォントはデフォルト＝Noto Sans JP）
@@ -119,9 +171,10 @@ const variants = [
     covers: false,
     coverArt: undefined,
     transformPhoto: undefined,
-    entries: entries.map((e, i) => ({ ...e, text: 'きょうは あさから ゆきが ふった。駅まで歩いて、雪だるまを見た。', font: BODY_FONTS[i % BODY_FONTS.length].id })),
-    dayFonts: Object.fromEntries(BODY_FONTS.map((d) => [d.id, {
+    entries: entries.map((e, i) => ({ ...e, text: 'きょうは あさから ゆきが ふった。駅まで歩いて、雪だるまを見た。', font: BODY_FONTS.filter((d) => !d.system)[i % (BODY_FONTS.length - 1)].id })),
+    dayFonts: Object.fromEntries(BODY_FONTS.filter((d) => !d.system).map((d) => [d.id, {
       bytes: d.file ? new Uint8Array(readFileSync(`public/fonts/extra/${d.file}`)) : null,
+      fallback: fallbackFor(BODY_FONTS, d),
       legacy: d.legacy ? { map: d.legacy.map, extra: d.legacy.extra ? { bytes: new Uint8Array(readFileSync(`public/fonts/extra/${d.legacy.extra.file}`)), map: d.legacy.extra.map } : undefined } : null,
     }])),
   },
@@ -134,7 +187,10 @@ for (const v of variants) {
     covers: v.covers,
     title: (v as { title?: string }).title ?? '写真日記 2026年12月',
     titleFontBytes: (v as { titleFontBytes?: Uint8Array | null }).titleFontBytes ?? null,
+    titleFontFallback: (v as { titleFontFallback?: Uint8Array | null }).titleFontFallback ?? null,
     bodyFontBytes: (v as { bodyFontBytes?: Uint8Array | null }).bodyFontBytes ?? null,
+    bodyFontFallback: (v as { bodyFontFallback?: Uint8Array | null }).bodyFontFallback ?? null,
+    embedCff: cffToEmbed,
     bodyLegacy: (v as { bodyLegacy?: BuildOptions['bodyLegacy'] }).bodyLegacy ?? null,
     dayFonts: (v as { dayFonts?: BuildOptions['dayFonts'] }).dayFonts,
     from: ((v as { entries?: typeof entries }).entries ?? entries)[0].date,

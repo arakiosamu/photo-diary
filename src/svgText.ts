@@ -16,8 +16,9 @@ export interface OutlineFace {
   sanitize(text: string): string;
 }
 
-export function outlineFace(primary: OutlineFont | null, noto: OutlineFont): OutlineFace {
-  const fit = primary ? fallbackFit(primary, noto) : { scale: 1, dy: 0, stroke: 0 };
+export function outlineFace(primary: OutlineFont | null, noto: OutlineFont, secondary?: { font: OutlineFont; face: OutlineFace }): OutlineFace {
+  // 先に補うフォント（secondary）があれば、ない字はそちらの描き方（そこにもない字は Noto Sans JP）に任せる
+  const fit = primary ? fallbackFit(primary, secondary?.font ?? noto) : { scale: 1, dy: 0, stroke: 0 };
   const usePrimary = (cp: number) =>
     !!primary && (cp === 0x20 || cp === 0x3000 ? primary.hasGlyphForCodePoint(cp) : cp > 0x20 && primary.hasGlyphForCodePoint(cp));
   const each = (text: string, size: number, fn: (g: OutlineGlyph, key: string, adv: number, dy: number, scale: number, stroke: number) => void) => {
@@ -26,6 +27,11 @@ export function outlineFace(primary: OutlineFont | null, noto: OutlineFont): Out
       if (usePrimary(cp)) {
         const g = primary!.glyphForCodePoint(cp);
         fn(g, `p${g.id}`, (g.advanceWidth * size) / primary!.unitsPerEm, 0, size / primary!.unitsPerEm, 0);
+      } else if (secondary) {
+        // 1字ずつ secondary で描き（送りは 0）、最後に secondary での幅だけ進める
+        const fs = size * fit.scale;
+        for (const it of secondary.face.layout(ch, fs)) fn(it.glyph, `s${it.key}`, 0, it.dy + fit.dy * size, it.scale, it.stroke);
+        fn(EMPTY_GLYPH, 'sx', secondary.face.width(ch, fs), 0, 1, 0);
       } else {
         const g = noto.glyphForCodePoint(cp);
         const fs = size * fit.scale;
@@ -43,14 +49,17 @@ export function outlineFace(primary: OutlineFont | null, noto: OutlineFont): Out
       const out: ReturnType<OutlineFace['layout']> = [];
       let x = 0;
       each(text, size, (glyph, key, adv, dy, scale, stroke) => {
-        out.push({ glyph, key, x, dy, scale, stroke });
+        if (glyph !== EMPTY_GLYPH) out.push({ glyph, key, x, dy, scale, stroke });
         x += adv;
       });
       return out;
     },
-    sanitize: (text) => sanitizeForFont(text, (cp) => noto.hasGlyphForCodePoint(cp)),
+    sanitize: (text) => sanitizeForFont(text, (cp) => noto.hasGlyphForCodePoint(cp) || !!secondary?.font.hasGlyphForCodePoint(cp) || !!primary?.hasGlyphForCodePoint(cp)),
   };
 }
+
+/** 幅だけを進めるための空の字形（secondary に任せた字の送り） */
+const EMPTY_GLYPH: OutlineGlyph = { id: -1, advanceWidth: 0, bbox: { minX: 0, minY: 0, maxX: 0, maxY: 0 }, path: { commands: [] } };
 
 const r = (v: number) => Math.round(v * 10) / 10;
 

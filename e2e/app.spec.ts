@@ -4,7 +4,7 @@ import { PDFDocument } from 'pdf-lib';
 import { GasSandbox } from '../tests/gasSandbox';
 import { RelayClient } from '../src/relay';
 import { sampleEntries } from '../scripts/sample-data';
-import { setupMocks, jpegWithExif, decodeJpeg, RELAY_URL } from './helpers';
+import { setupMocks, jpegWithExif, decodeJpeg, RELAY_URL, pickFont } from './helpers';
 
 const SHOTS = 'artifacts/screenshots';
 mkdirSync(SHOTS, { recursive: true });
@@ -163,8 +163,8 @@ test('一覧・記録・書き出しの画面写真と、PDF の書き出し', a
   // フォントを選ぶ（選んだものだけ読み込まれる）
   const fontRequests: string[] = [];
   page.on('request', (r) => { if (r.url().includes('/fonts/extra/')) fontRequests.push(decodeURIComponent(r.url())); });
-  await page.locator('#title-font').selectOption('kohaku');
-  await page.locator('#body-font').selectOption('aiko');
+  await pickFont(page, '#title-font', 'kohaku');
+  await pickFont(page, '#body-font', 'aiko');
   await expect.poll(() => fontRequests.some((u) => u.endsWith('AikoWeb.otf'))).toBe(true);
   await expect(page.locator('.font-sample[data-font="aiko"] svg use').first()).toBeAttached();
   await expect(page.locator('.cp-frame').first()).toHaveCSS('font-family', /pd-title-kohaku/);
@@ -215,7 +215,7 @@ test('古い Mac のかなフォント（SAKURA）を本文に選ぶと、かな
   const fontRequests: string[] = [];
   page.on('request', (r) => { if (r.url().includes('/fonts/extra/')) fontRequests.push(decodeURIComponent(r.url())); });
   const defaultSvg = await page.locator('.font-sample svg defs').innerHTML();
-  await page.locator('#body-font').selectOption('sakura');
+  await pickFont(page, '#body-font', 'sakura');
   await expect.poll(() => fontRequests.some((u) => u.endsWith('SAKURA.TTF'))).toBe(true);
   await expect.poll(async () => (await page.locator('.font-sample svg defs').innerHTML()).replace(/id="t[a-z0-9]+/g, '') !== defaultSvg.replace(/id="t[a-z0-9]+/g, '')).toBe(true);
   // 見本は PDF と同じ描き方（対応表と輪郭）の SVG。フォントを変えると字形が変わる
@@ -248,14 +248,14 @@ test('日ごとの文章のフォント: 入力欄は Noto Sans JP のまま、�
   await seed(gas);
   await setupMocks(page, gas);
   await page.goto('./#/day/2026-12-21');
-  await expect(page.locator('#day-font')).toHaveValue('');
-  await expect(page.locator('#day-font option').first()).toHaveText('本の設定に合わせる（デフォルト）');
+  await expect(page.locator('#day-font')).toHaveAttribute('data-value', '');
+  await expect(page.locator('#day-font .fp-name')).toHaveText('本の設定に合わせる（デフォルト）');
   await page.locator('#diary-text').fill('きょうは ゆきが ふった。雪だるま。');
   const defsOf = async () => (await page.locator('.text-preview svg defs').innerHTML()).replace(/id="t[a-z0-9]+/g, '');
   await expect(page.locator('.text-preview svg use').first()).toBeAttached({ timeout: 30_000 });
   await expect.poll(async () => (await defsOf()).length).toBeGreaterThan(0);
   const byDefault = await defsOf();
-  await page.locator('#day-font').selectOption('amayadori');
+  await pickFont(page, '#day-font', 'amayadori');
   await expect.poll(defsOf, { timeout: 30_000 }).not.toBe(byDefault);
   const byAmayadori = await defsOf();
   // 入力欄のフォントは変えない（Noto Sans JP）
@@ -274,12 +274,12 @@ test('日ごとの文章のフォント: 入力欄は Noto Sans JP のまま、�
   // 開き直すと、選んだフォントとプレビューが戻る
   await page.goto('./#/day/2026-12-21');
   await page.reload();
-  await expect(page.locator('#day-font')).toHaveValue('amayadori');
+  await expect(page.locator('#day-font')).toHaveAttribute('data-value', 'amayadori');
   await expect.poll(defsOf, { timeout: 30_000 }).toBe(byAmayadori);
   // フォントだけ変えても保存できる
-  await page.locator('#day-font').selectOption('aiko');
+  await pickFont(page, '#day-font', 'aiko');
   await expect(page.getByRole('button', { name: '保存する' })).toBeEnabled();
-  await page.locator('#day-font').selectOption('amayadori');
+  await pickFont(page, '#day-font', 'amayadori');
   await expect(page.getByRole('button', { name: '保存する' })).toBeDisabled();
 
   // PDF: 12月21日のページはその日のフォントで描く（ほかの日は本の本文フォント）
@@ -365,7 +365,7 @@ test('スマホの幅（360px）: 一覧のカードの文章はカードの幅�
   await page.setViewportSize({ width: 360, height: 740 });
 
   // フロップデザインフォント: かなと英数字はこのフォントの字形、漢字と句読点は Noto Sans JP（この字体のファイルには漢字・句読点がない）
-  await page.locator('#day-font').selectOption('flop');
+  await pickFont(page, '#day-font', 'flop');
   const usedKeys = async () => page.locator('.text-preview svg use').evaluateAll((us) => us.map((u) => u.getAttribute('href')!.replace(/^#t[a-z0-9]{6}/, '')[0]));
   await expect.poll(async () => (await usedKeys()).filter((k) => k === 'p').length, { timeout: 30_000 }).toBeGreaterThan(30);
   await page.locator('.text-preview').scrollIntoViewIfNeeded();

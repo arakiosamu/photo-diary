@@ -6,7 +6,7 @@ import { RelayClient } from '../src/relay';
 import { readJpegDateTaken, readJpegOrientation, readJpegSize } from '../src/exif';
 import { sampleEntries } from '../scripts/sample-data';
 import type { PrintEntry } from '../src/types';
-import { setupMocks, jpegWithMeta, hasExif, decodeJpeg, RELAY_URL } from './helpers';
+import { setupMocks, jpegWithMeta, hasExif, decodeJpeg, RELAY_URL, pickFont } from './helpers';
 
 const SHOTS = 'artifacts/screenshots';
 mkdirSync(SHOTS, { recursive: true });
@@ -311,13 +311,13 @@ test('日ごとの文章のフォント: 入力欄は Noto Sans JP のまま、�
   await setupMocks(page, gas);
   acceptDialogs(page);
   await page.goto('./#/day/2026-12-21');
-  await expect(page.locator('#day-font')).toHaveValue('');
+  await expect(page.locator('#day-font')).toHaveAttribute('data-value', '');
   await page.locator('#diary-text').fill('きょうは ゆきが ふった。雪だるま。');
   const preview = page.locator('.text-preview svg');
   await expect(preview.locator('use').first()).toBeAttached({ timeout: 30_000 });
   const svgOf = async () => (await preview.locator('defs').innerHTML()).replace(/id="t[a-z0-9]+/g, 'id="');
   const byDefault = await svgOf();
-  await page.locator('#day-font').selectOption('amayadori');
+  await pickFont(page, '#day-font', 'amayadori');
   await expect.poll(svgOf, { timeout: 30_000 }).not.toBe(byDefault);
   const byAmayadori = await svgOf();
   // 入力欄のフォントは変えない
@@ -334,12 +334,12 @@ test('日ごとの文章のフォント: 入力欄は Noto Sans JP のまま、�
   // 開き直すと、選んだフォントとプレビューが戻る
   await page.goto('./#/day/2026-12-21');
   await page.reload();
-  await expect(page.locator('#day-font')).toHaveValue('amayadori');
+  await expect(page.locator('#day-font')).toHaveAttribute('data-value', 'amayadori');
   await expect.poll(svgOf, { timeout: 30_000 }).toBe(byAmayadori);
-  await page.locator('#day-font').selectOption('aiko');
+  await pickFont(page, '#day-font', 'aiko');
   await expect.poll(svgOf, { timeout: 30_000 }).not.toBe(byAmayadori);
   await expect(page.locator('.badge')).toHaveText('未保存');
-  await page.locator('#day-font').selectOption('amayadori');
+  await pickFont(page, '#day-font', 'amayadori');
   await expect(page.locator('.badge')).toHaveText('保存済み');
 });
 

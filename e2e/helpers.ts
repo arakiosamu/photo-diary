@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 import jpeg from 'jpeg-js';
 import { GasSandbox } from '../tests/gasSandbox';
 
@@ -96,4 +96,11 @@ export function hasExif(bytes: Uint8Array): boolean {
     p += 2 + ((bytes[p + 2] << 8) | bytes[p + 3]);
   }
   return false;
+}
+
+/** フォントを選ぶ（ボタンを押して、下から出る一覧の行を押す） */
+export async function pickFont(page: Page, selector: string, value: string) {
+  await page.locator(selector).click();
+  await page.locator(`.font-sheet [role="option"][data-value="${value}"]`).click();
+  await expect(page.locator('.font-sheet')).toHaveCount(0);
 }

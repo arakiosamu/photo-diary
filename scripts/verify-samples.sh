@@ -11,6 +11,10 @@ done
 $PY scripts/check_pdf.py artifacts/sample-saddle.pdf --binding saddle || status=1
 $PY scripts/check_pdf.py artifacts/sample-overflow.pdf --binding saddle || status=1
 $PY scripts/check_pdf.py artifacts/sample-dayfont.pdf --binding saddle || status=1
+# 明朝体の見本（ヒラギノ明朝は、この Mac にある時だけ作る。artifacts/ はコミットしない）
+for f in artifacts/sample-mincho-*.pdf; do
+  $PY scripts/check_pdf.py "$f" --binding saddle --covers || status=1
+done
 for f in artifacts/body-*.pdf; do
   $PY scripts/check_pdf.py "$f" --binding saddle || status=1
 done

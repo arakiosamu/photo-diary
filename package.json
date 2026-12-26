@@ -12,7 +12,8 @@
     "check-pdf": "python3 scripts/check_pdf.py artifacts/sample.pdf",
     "e2e": "playwright test",
     "covers": "tsx scripts/optimize-covers.ts",
-    "verify-samples": "bash scripts/verify-samples.sh"
+    "verify-samples": "bash scripts/verify-samples.sh",
+    "font-labels": "tsx scripts/make-font-labels.ts"
   },
   "dependencies": {
     "@pdf-lib/fontkit": "^1.1.1",
