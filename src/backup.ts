@@ -1,12 +1,14 @@
 import { isYmd, type Ymd } from './dates';
 import { makeZipParts, readZip, type ZipInput } from './zip';
 import type { DiaryEntryJson } from './types';
+import { commentsEntry, parseComments, type CommentMap } from './comments';
 
 /**
  * バックアップの ZIP の形:
  *   photo-diary-backup/manifest.json   … アプリ名・作った日時・日数
  *   photo-diary-backup/YYYY-MM-DD.json … ドライブの JSON と同じ（日付・文章・写真の情報）
  *   photo-diary-backup/YYYY-MM-DD.jpg  … 写真（ドライブにあるものそのまま）
+ *   photo-diary-backup/comments.json   … ママからのコメント（ドライブの 0000-00-00.json と同じ形。コメントがある時だけ）
  */
 export const BACKUP_DIR = 'photo-diary-backup';
 
@@ -16,12 +18,14 @@ export interface BackupDay {
   photo: Uint8Array | null;
 }
 
-export function makeBackupParts(days: BackupDay[], now = new Date()): Uint8Array[] {
+export const COMMENTS_FILE = 'comments.json';
+
+export function makeBackupParts(days: BackupDay[], now = new Date(), comments: CommentMap = new Map()): Uint8Array[] {
   const enc = new TextEncoder();
   const files: ZipInput[] = [
     {
       name: `${BACKUP_DIR}/manifest.json`,
-      data: enc.encode(JSON.stringify({ app: 'photo-diary', kind: 'backup', version: 1, createdAt: now.toISOString(), days: days.length }, null, 2)),
+      data: enc.encode(JSON.stringify({ app: 'photo-diary', kind: 'backup', version: 1, createdAt: now.toISOString(), days: days.length, comments: comments.size }, null, 2)),
       date: now,
     },
   ];
@@ -31,6 +35,7 @@ export function makeBackupParts(days: BackupDay[], now = new Date()): Uint8Array
     files.push({ name: `${BACKUP_DIR}/${d.date}.json`, data: enc.encode(JSON.stringify(d.entry, null, 2)), date });
     if (d.photo) files.push({ name: `${BACKUP_DIR}/${d.date}.jpg`, data: d.photo, date });
   }
+  if (comments.size) files.push({ name: `${BACKUP_DIR}/${COMMENTS_FILE}`, data: enc.encode(JSON.stringify(commentsEntry(comments), null, 2)), date: now });
   return makeZipParts(files);
 }
 
@@ -45,6 +50,11 @@ export interface RestoreDay {
 
 /** バックアップの ZIP を読む。フォルダ名が違っても（解凍して作り直した ZIP でも）、YYYY-MM-DD.json を拾う。 */
 export async function readBackup(bytes: Uint8Array): Promise<RestoreDay[]> {
+  return (await readBackupAll(bytes)).days;
+}
+
+/** 日記と、ママからのコメント（comments.json。前の版の ZIP にはない）を読む。 */
+export async function readBackupAll(bytes: Uint8Array): Promise<{ days: RestoreDay[]; comments: CommentMap }> {
   const entries = readZip(bytes);
   const byName = new Map(entries.map((e) => [e.name.split('/').pop()!, e]));
   const days: RestoreDay[] = [];
@@ -66,6 +76,15 @@ export async function readBackup(bytes: Uint8Array): Promise<RestoreDay[]> {
       photo: jpg ? () => jpg.read() : null,
     });
   }
-  if (!days.length) throw new Error('この ZIP には日記が入っていません（YYYY-MM-DD.json がありません）。');
-  return days.sort((a, b) => a.date.localeCompare(b.date));
+  let comments: CommentMap = new Map();
+  const c = byName.get(COMMENTS_FILE);
+  if (c) {
+    try {
+      comments = parseComments(JSON.parse(new TextDecoder().decode(await c.read())));
+    } catch {
+      throw new Error(`${COMMENTS_FILE} を読めませんでした。`);
+    }
+  }
+  if (!days.length && !comments.size) throw new Error('この ZIP には日記が入っていません（YYYY-MM-DD.json がありません）。');
+  return { days: days.sort((a, b) => a.date.localeCompare(b.date)), comments };
 }
