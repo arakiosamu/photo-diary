@@ -13,7 +13,8 @@ import { DIARY, MARGIN, CONTENT_W, TRIM_W_MM, TRIM_H_MM, contentLeft, effectiveD
 import { BINDING_LABEL, planPages, splitVolumes, PageCountError, type Binding } from './pagination';
 import { estimateLines, findUnprintable } from './checks';
 import { readJpegSize } from './exif';
-import { makeBackupParts, readBackup, type RestoreDay } from './backup';
+import { makeBackupParts, readBackupAll, type RestoreDay } from './backup';
+import { MAX_COMMENT_CHARS, mergeComments, withComment, type CommentMap } from './comments';
 import type { BookCheck, BuildOptions } from './pdf';
 import type { OutlineFace } from './svgText';
 import type { OutlineFont } from './textface';
@@ -97,6 +98,12 @@ export class App {
 
   private fontCache = new Map<string, Uint8Array>();
   private fontFaces = new Set<string>();
+
+  /** ママからのコメント（src/comments.ts。印刷には出さない）。読めなかった時は空のまま */
+  private comments: CommentMap = new Map();
+  private commentsLoadedAt = 0;
+  /** いまの画面のコメントの表示を描き直す（コメントを読み直した時に呼ぶ） */
+  private onCommentsChanged: (() => void) | null = null;
 
   constructor(private root: HTMLElement, private fontSources: FontSources = {}) {}
 
@@ -195,6 +202,10 @@ export class App {
   }
 
   async start() {
+    // iPad ではページを開いたまま何日も使うので、アプリに戻った時にコメントを読み直す（5分に1回まで）
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && this.state.loaded && Date.now() - this.commentsLoadedAt > 5 * 60_000) void this.loadComments();
+    });
     window.addEventListener('hashchange', () => {
       if (this.leaveGuard && !this.leaveGuard()) return;
       this.leaveGuard = null;
@@ -215,7 +226,8 @@ export class App {
       if (version < RELAY_VERSION) {
         throw new RelayError(`中継（Apps Script）が古い版（version ${version}）です。リポジトリの gas/Code.gs で中継を新しい版にして、「デプロイを管理」から新しいバージョンでデプロイし直してください。`, 'old_relay');
       }
-      this.state.days = await this.relay!.listDays();
+      const [days] = await Promise.all([this.relay!.listDays(), this.loadComments()]);
+      this.state.days = days;
       this.state.loaded = true;
     } catch (e) {
       return this.renderError(e, true);
@@ -223,7 +235,22 @@ export class App {
     await this.route();
   }
 
+  /** ママからのコメントを読む（読めなくても日記は使える） */
+  private async loadComments(): Promise<void> {
+    const relay = this.relay;
+    if (!relay) return;
+    try {
+      const got = await relay.getComments();
+      if (relay !== this.relay) return;
+      const changed = got.size !== this.comments.size || [...got].some(([d, c]) => this.comments.get(d)?.text !== c.text);
+      this.comments = got;
+      this.commentsLoadedAt = Date.now();
+      if (changed) this.onCommentsChanged?.();
+    } catch { /* コメントなしで続ける */ }
+  }
+
   private async route() {
+    this.onCommentsChanged = null;
     const hash = location.hash.replace(/^#\/?/, '');
     const [view, arg] = hash.split('/');
     if (view === 'settings') return this.renderSettings(false);
@@ -302,6 +329,7 @@ export class App {
         this.relay = client;
         this.state.loaded = false;
         this.dayCache.clear();
+        this.comments = new Map();
         this.relayVersion = version;
         status.textContent = version < RELAY_VERSION ? '' : '保存しました。';
         if (location.hash !== '#/') location.hash = '#/';
@@ -321,6 +349,7 @@ export class App {
             this.relay = null;
             this.state = { ...this.state, days: new Map(), loaded: false };
             this.dayCache.clear();
+            this.comments = new Map();
             this.renderSettings(true);
           },
         }, 'この端末から設定を消す')
@@ -336,11 +365,53 @@ export class App {
         h('p', { class: 'small' }, `記録は Google ドライブの「${FOLDER_NAME}」フォルダに保存されます。ドライブへは、自分でデプロイした Google Apps Script の中継を通して保存します（README の手順）。URL と合言葉はこの端末にだけ保存します。`),
         form,
         cur ? h('p', {}, h('a', { class: 'btn', href: '#/backup' }, 'バックアップ（ZIP）と復元')) : null,
+        cur && this.state.loaded ? this.commentForm() : null,
         cur && this.relayVersion && this.relayVersion < TEXTS_VERSION
           ? h('p', { class: 'small muted' }, `中継は version ${this.relayVersion} です。gas/Code.gs の新しい版（version ${TEXTS_VERSION}）でデプロイし直すと、${this.relayVersion < THUMBS_VERSION ? 'カレンダーに写真の小さな画像が出て、' : ''}一覧の文章（100字まで）を写真を読まずに出せます。`)
           : null,
         forget,
       ),
+    );
+  }
+
+  /**
+   * ママからのコメントを手で入れる欄（設定の画面のいちばん下に、閉じた折りたたみで置く。ふだんはボットが
+   * scripts/put-comment.mjs で入れる）。保存の前にドライブの最新を読み直し、その日の分だけを変える。
+   */
+  private commentForm(): HTMLElement {
+    const date = h('input', { type: 'date', id: 'comment-date', value: today() }) as HTMLInputElement;
+    const text = h('textarea', { id: 'comment-text', rows: 4, maxlength: MAX_COMMENT_CHARS }) as HTMLTextAreaElement;
+    const status = h('p', { class: 'small', role: 'status' });
+    const fill = () => { text.value = this.comments.get(date.value)?.text ?? ''; status.textContent = ''; };
+    date.addEventListener('change', fill);
+    fill();
+    const save = async (value: string) => {
+      if (!isYmd(date.value)) { status.textContent = '日付を選んでください。'; return; }
+      status.textContent = 'Google ドライブに保存しています…';
+      try {
+        const latest = await this.relay!.getComments();
+        const next = withComment(latest, date.value, value);
+        await this.relay!.saveComments(next);
+        this.comments = next;
+        this.commentsLoadedAt = Date.now();
+        text.value = next.get(date.value)?.text ?? '';
+        status.textContent = next.has(date.value) ? `${formatJa(date.value)}のコメントを保存しました。` : `${formatJa(date.value)}のコメントを消しました。`;
+      } catch (e) {
+        status.textContent = `保存できませんでした: ${e instanceof Error ? e.message : String(e)}`;
+      }
+    };
+    return h(
+      'details',
+      { class: 'comment-admin' },
+      h('summary', { class: 'small muted' }, 'ママからのコメントを入れる（保護者用）'),
+      h('p', { class: 'small muted' }, 'その日の記録の画面に、折りたたみで出ます。本の PDF には入りません。'),
+      h('div', { class: 'field' }, h('label', { for: 'comment-date' }, '日付'), date),
+      h('div', { class: 'field' }, h('label', { for: 'comment-text' }, 'コメント'), text),
+      h('div', { class: 'suggest-row' },
+        h('button', { class: 'btn', type: 'button', onclick: () => void save(text.value) }, 'コメントを保存'),
+        h('button', { class: 'btn link danger', type: 'button', onclick: () => { if (confirm('この日のコメントを消しますか？')) void save(''); } }, 'この日のコメントを消す'),
+      ),
+      status,
     );
   }
 
@@ -402,6 +473,8 @@ export class App {
     const bookFontId = loadBodyFontChoice();
     /** 日付ごとの、カードの文章を差し替える関数（続きを読んだら描き直す） */
     const setCardText = new Map<Ymd, (raw: string) => void>();
+    /** カードの、ママからのコメントがあることの印の欄 */
+    const setMark = new Map<Ymd, HTMLElement>();
     const list = h(
       'ul',
       { class: 'entry-list' },
@@ -410,9 +483,20 @@ export class App {
         const set = this.cardText(text, this.dayFontOf(d.date) ?? bookFontId);
         setCardText.set(d.date, set);
         set(this.knownText(d));
-        return h('li', {}, h('a', { href: `#/day/${d.date}` }, h('span', { class: 'entry-date' }, formatJa(d.date)), text));
+        const mark = h('span', { class: 'entry-mark' });
+        setMark.set(d.date, mark);
+        return h('li', {}, h('a', { href: `#/day/${d.date}` }, h('span', { class: 'entry-date' }, formatJa(d.date), mark), text));
       }),
     );
+    const showMarks = () => {
+      for (const [date, mark] of setMark) {
+        mark.replaceChildren(...(this.comments.has(date)
+          ? [h('span', { class: 'entry-comment-mark', 'aria-hidden': 'true', title: 'ママからのコメントあり' }, '💬'), h('span', { class: 'visually-hidden' }, '（ママからのコメントあり）')]
+          : []));
+      }
+    };
+    showMarks();
+    this.onCommentsChanged = showMarks;
     // 前の版の中継で保存した日は、説明欄の先頭が40字で切れている。表示中の月の分だけ、文章の全体を読んで補う
     void this.fillCutTexts(monthEntries, setCardText);
     const shift = (n: number) => {
@@ -915,6 +999,19 @@ export class App {
 
     this.leaveGuard = () => !dirty() || confirm('保存していない変更があります。移動しますか？');
 
+    // ママからのコメント（ある日だけ。最初は閉じておく。印刷には出さない）
+    const commentSlot = h('div', { class: 'mama-comment-slot' });
+    const showComment = () => {
+      const c = this.comments.get(date);
+      const old = commentSlot.querySelector('details');
+      if (!c) { commentSlot.replaceChildren(); return; }
+      if (old && old.querySelector('.mama-comment-text')?.textContent === c.text) return;
+      const details = h('details', { class: 'mama-comment', open: !!old?.open }, h('summary', {}, 'ママからのコメント'), h('div', { class: 'mama-comment-text' }, c.text));
+      commentSlot.replaceChildren(details);
+    };
+    showComment();
+    this.onCommentsChanged = showComment;
+
     this.mount(
       this.header(formatJa(date), {
         back: '#/calendar',
@@ -946,6 +1043,7 @@ export class App {
         textPreview,
         h('div', { class: 'save-row' }, saveBtn),
         status,
+        commentSlot,
         h('p', { class: 'small muted' }, h('a', { href: '#/calendar' }, 'カレンダー（一覧）へ')),
         del,
       ),
@@ -972,11 +1070,14 @@ export class App {
           if (day) days.push({ date: d, entry: day.entry, photo: day.photo?.bytes ?? null });
           status.textContent = `ドライブから読んでいます… ${++done}/${dates.length}`;
         });
-        const blob = new Blob(makeBackupParts(days) as BlobPart[], { type: 'application/zip' });
+        // コメントはドライブの最新を入れる（読めなければ書き出さない）
+        this.comments = await this.relay!.getComments();
+        this.commentsLoadedAt = Date.now();
+        const blob = new Blob(makeBackupParts(days, new Date(), this.comments) as BlobPart[], { type: 'application/zip' });
         const url = URL.createObjectURL(blob);
         status.textContent = '';
         out.replaceChildren(
-          h('p', {}, `できました: ${days.length}日分（写真${days.filter((d) => d.photo).length}枚）、${(blob.size / 1024 / 1024).toFixed(1)}MB`),
+          h('p', {}, `できました: ${days.length}日分（写真${days.filter((d) => d.photo).length}枚${this.comments.size ? `、ママからのコメント${this.comments.size}日分` : ''}）、${(blob.size / 1024 / 1024).toFixed(1)}MB`),
           h('a', { class: 'btn primary', href: url, download: `photo-diary-backup_${today()}.zip` }, 'ZIPを保存する'),
         );
       } catch (e) {
@@ -994,16 +1095,23 @@ export class App {
     const restoreInfo = h('div', { role: 'status' });
     const restoreBtn = h('button', { class: 'btn primary', type: 'button', disabled: true }, 'ドライブに戻す') as HTMLButtonElement;
     let restoreDays: RestoreDay[] = [];
+    let restoreComments: CommentMap = new Map();
     file.addEventListener('change', async () => {
       restoreDays = [];
+      restoreComments = new Map();
       restoreBtn.disabled = true;
       restoreInfo.replaceChildren();
       const f = file.files?.[0];
       if (!f) return;
       try {
-        restoreDays = await readBackup(new Uint8Array(await f.arrayBuffer()));
+        const got = await readBackupAll(new Uint8Array(await f.arrayBuffer()));
+        restoreDays = got.days;
+        restoreComments = got.comments;
         const exists = restoreDays.filter((d) => this.state.days.has(d.date)).length;
-        restoreInfo.replaceChildren(h('p', {}, `${restoreDays.length}日分（${restoreDays[0].date} 〜 ${restoreDays[restoreDays.length - 1].date}、写真${restoreDays.filter((d) => d.photo).length}枚）。うち${exists}日は、ドライブにもう記録があります。`));
+        const commentNote = restoreComments.size ? `ママからのコメント${restoreComments.size}日分。` : '';
+        restoreInfo.replaceChildren(h('p', {}, restoreDays.length
+          ? `${restoreDays.length}日分（${restoreDays[0].date} 〜 ${restoreDays[restoreDays.length - 1].date}、写真${restoreDays.filter((d) => d.photo).length}枚）。うち${exists}日は、ドライブにもう記録があります。${commentNote}`
+          : `日記は入っていません。${commentNote}`));
         restoreBtn.disabled = false;
       } catch (e) {
         restoreInfo.replaceChildren(h('p', { class: 'error' }, e instanceof Error ? e.message : String(e)));
@@ -1013,11 +1121,36 @@ export class App {
       const overwrite = policy.value === 'overwrite';
       const targets = restoreDays.filter((d) => overwrite || !this.state.days.has(d.date));
       const over = targets.filter((d) => this.state.days.has(d.date)).length;
-      if (!targets.length) { restoreInfo.append(h('p', {}, '戻す日がありません（すべてドライブにあります）。')); return; }
-      if (!confirm(`${targets.length}日分をドライブに戻します${over ? `（うち${over}日は上書きします）` : ''}。よろしいですか？`)) return;
+      // コメントはドライブの最新と合わせる（すでにある日は、上書きを選んだ時だけ ZIP の内容にする）
+      let mergedComments: { map: CommentMap; changed: number } = { map: this.comments, changed: 0 };
+      if (restoreComments.size) {
+        try {
+          this.comments = await this.relay!.getComments();
+          this.commentsLoadedAt = Date.now();
+          mergedComments = mergeComments(this.comments, restoreComments, overwrite);
+        } catch (e) {
+          restoreInfo.append(h('p', { class: 'error' }, `ドライブのコメントを読めませんでした: ${e instanceof Error ? e.message : String(e)}`));
+          return;
+        }
+      }
+      if (!targets.length && !mergedComments.changed) { restoreInfo.append(h('p', {}, '戻す日がありません（すべてドライブにあります）。')); return; }
+      const what = [targets.length ? `${targets.length}日分${over ? `（うち${over}日は上書き）` : ''}` : '', mergedComments.changed ? `ママからのコメント${mergedComments.changed}日分` : ''].filter(Boolean).join('と');
+      if (!confirm(`${what}をドライブに戻します。よろしいですか？`)) return;
       restoreBtn.disabled = true;
       const errors: string[] = [];
       let done = 0;
+      let commentsDone = 0;
+      let commentError = '';
+      if (mergedComments.changed) {
+        status.textContent = 'ママからのコメントを戻しています…';
+        try {
+          await this.relay!.saveComments(mergedComments.map);
+          this.comments = mergedComments.map;
+          commentsDone = mergedComments.changed;
+        } catch (e) {
+          commentError = `ママからのコメントを戻せませんでした: ${e instanceof Error ? e.message : String(e)}（もう一度「ドライブに戻す」を押すと、やり直せます）`;
+        }
+      }
       for (const d of targets) {
         status.textContent = `ドライブに戻しています… ${done}/${targets.length}`;
         try {
@@ -1047,7 +1180,8 @@ export class App {
       }
       status.textContent = '';
       restoreInfo.append(
-        h('p', {}, `${done - errors.length}日分を戻しました。`),
+        h('p', {}, `${done - errors.length}日分を戻しました。${commentsDone ? `ママからのコメント${commentsDone}日分も戻しました。` : ''}`),
+        commentError ? h('p', { class: 'error' }, commentError) : '',
         errors.length ? h('div', { class: 'error' }, h('p', {}, `${errors.length}日分は戻せませんでした（もう一度「ドライブに戻す」を押すと、やり直せます）:`), h('ul', {}, ...errors.map((x) => h('li', {}, x)))) : '',
       );
       restoreBtn.disabled = false;

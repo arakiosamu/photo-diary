@@ -251,3 +251,13 @@ textarea:focus, input:focus, select:focus { outline: 2px solid var(--accent); ou
 .fp-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 60px; padding: 10px 16px; text-align: left; background: none; color: inherit; border: none; border-bottom: 1px solid var(--line); font: inherit; cursor: pointer; }
 .fp-row[aria-selected='true'] { background: rgba(0, 0, 0, 0.04); }
 .fp-row[aria-selected='true'] .fp-check { color: inherit; font-weight: 700; }
+
+/* ママからのコメント（記録の画面。最初は閉じている。印刷には出さない） */
+.mama-comment { margin: 12px 0; background: #fff8f4; border: 1px solid #f0d9cc; border-radius: var(--radius); }
+.mama-comment > summary { cursor: pointer; padding: 10px 14px; color: #8a4a2f; font-weight: 600; font-size: 0.95rem; list-style-position: inside; }
+.mama-comment-text { padding: 0 14px 12px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
+.entry-comment-mark { margin-left: 6px; font-size: 0.8rem; }
+.comment-admin { margin-top: 24px; }
+.comment-admin > summary { cursor: pointer; }
+.comment-admin textarea { width: 100%; box-sizing: border-box; font: inherit; }
+@media print { .mama-comment-slot { display: none; } }

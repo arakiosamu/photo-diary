@@ -2,6 +2,7 @@ import type { Ymd } from './dates';
 import type { DiaryEntryJson, PhotoMeta } from './types';
 import { readJpegSize } from './exif';
 import { graphemes, normalizeText } from './text';
+import { COMMENTS_DATE, commentsEntry, parseComments, type CommentMap } from './comments';
 
 /**
  * Google Apps Script のウェブアプリ（gas/Code.gs）を中継にして、Google ドライブに日記を保存・読み込みする。
@@ -127,6 +128,8 @@ export class RelayClient {
     const r = await this.call<{ entries: { date: Ymd; hasPhoto: boolean; updatedAt: string; excerpt?: string; font?: string }[] }>('list');
     const days = new Map<Ymd, DayInfo>();
     for (const e of r.entries ?? []) {
+      // ママからのコメントの置き場（src/comments.ts）は日記ではない
+      if (e.date === COMMENTS_DATE) continue;
       days.set(e.date, { date: e.date, hasPhoto: !!e.hasPhoto, updatedAt: e.updatedAt, excerpt: e.excerpt ?? '', ...(e.font ? { font: e.font } : {}) });
     }
     return days;
@@ -211,6 +214,17 @@ export class RelayClient {
       for (const [d, t] of Object.entries(r.texts ?? {})) out.set(d, typeof t === 'string' ? t : null);
     }
     return out;
+  }
+
+  /** ママからのコメント（全部の日の分。src/comments.ts）。まだなければ空。 */
+  async getComments(): Promise<CommentMap> {
+    const r = await this.call<{ entry: Record<string, unknown> | null }>('get', { date: COMMENTS_DATE });
+    return parseComments(r.entry);
+  }
+
+  /** ママからのコメントを全部の日の分まとめて保存する（写真は送らない）。 */
+  async saveComments(map: CommentMap): Promise<void> {
+    await this.call('save', { date: COMMENTS_DATE, entry: commentsEntry(map) });
   }
 
   /** その日の日記をゴミ箱に移す（中継が JSON と写真をゴミ箱へ）。 */

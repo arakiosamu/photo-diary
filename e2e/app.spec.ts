@@ -486,7 +486,8 @@ test('一覧のカードは文章を100字まで（超える分は「…」）�
   await expect(hidden('22')).toHaveText('短い日。');
   // 文章は1回の texts でまとめて読み、写真つきの get はしない。表示中でない月（11月）の日は読まない
   expect(stats.actions.filter((a) => a === 'texts')).toHaveLength(1);
-  expect(stats.actions).not.toContain('get');
+  // （get はママからのコメントの置き場 0000-00-00 を読む1回だけ。写真のある日は読まない）
+  expect(gas.calls.filter((c) => c.action === 'get').map((c) => c.date)).toEqual(['0000-00-00']);
   // カードの幅で折り返し、改行で行が変わる
   const svg = card('20').locator('svg');
   await expect.poll(() => svg.locator('g').count()).toBeGreaterThanOrEqual(4);
