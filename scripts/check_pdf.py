@@ -18,6 +18,7 @@ BLEED = 3 * MM
 SAFE = 3 * MM  # 裁断線の内側3mm
 TOL = 0.05 * MM
 MIN_DPI = 300  # 依頼: 写真は印刷サイズで 300dpi 以上
+EMOJI_MIN_DPI = 600  # 絵文字の絵（/PhotoDiaryEmoji の印のある画像）は印刷される大きさで 600dpi 以上
 # 本文の余白（仕上がり 148x210mm に対して mm）。左綴じ: 本文の奇数ページはノドが左、偶数ページはノドが右
 GUTTER, FORE, TOP, BOTTOM = 18, 12, 12, 14
 TRIM_W, TRIM_H = 148, 210
@@ -131,15 +132,48 @@ def image_placements(reader: PdfReader):
                 yield i, name, int(xo["/Width"]), int(xo["/Height"]), (min(xs), min(ys), max(xs), max(ys)), xo
 
 
+def is_emoji(xo) -> bool:
+    """本文の絵文字の絵か（src/emojiPdf.ts が画像の辞書に /PhotoDiaryEmoji true を付ける）。写真の確かめからは外す"""
+    return bool(xo.get("/PhotoDiaryEmoji", False))
+
+
+def emoji_object_ids(reader: PdfReader) -> set[int]:
+    """絵文字の絵の画像のオブジェクト番号（pdfimages -list の object 列と突き合わせる）"""
+    ids: set[int] = set()
+    for page in reader.pages:
+        xobjs = page.get("/Resources", {}).get("/XObject", {}) or {}
+        for name in xobjs:
+            ref = xobjs.raw_get(name)
+            xo = ref.get_object()
+            if xo.get("/Subtype") == "/Image" and is_emoji(xo) and hasattr(ref, "idnum"):
+                ids.add(ref.idnum)
+    return ids
+
+
 def check_images(reader: PdfReader, covers: bool) -> None:
     lo = BLEED + SAFE
     count = 0
     min_dpi = None
+    emoji_count = 0
+    emoji_min_dpi = None
+    emoji_kinds: set = set()
     n = len(reader.pages)
     for i, name, w, h, (x0, y0, x1, y1), xo in image_placements(reader):
         dpi_x = w / ((x1 - x0) / 72)
         dpi_y = h / ((y1 - y0) / 72)
         dpi = min(dpi_x, dpi_y)
+        if is_emoji(xo):
+            # 絵文字の絵: 写真と取り違えない。印刷される大きさで 600dpi 以上・透明マスクなし・安全域の中
+            emoji_count += 1
+            emoji_kinds.add(xo.indirect_reference.idnum if xo.indirect_reference else id(xo))
+            emoji_min_dpi = dpi if emoji_min_dpi is None else min(emoji_min_dpi, dpi)
+            if dpi < EMOJI_MIN_DPI:
+                fail(f"p{i}: 絵文字の絵 {name} の実効解像度 {dpi:.0f}dpi が {EMOJI_MIN_DPI}dpi 未満")
+            if "/SMask" in xo or "/Mask" in xo:
+                fail(f"p{i}: 絵文字の絵 {name} に透明マスクがある")
+            if x0 < lo - TOL or y0 < lo - TOL or x1 > PAGE_W - lo + TOL or y1 > PAGE_H - lo + TOL:
+                fail(f"p{i}: 絵文字の絵 {name} が安全域（裁断線の内側3mm）からはみ出している")
+            continue
         if covers and i in (1, n):
             # 表紙・裏表紙の素材は塗り足しまで全面に敷く
             label = "表紙" if i == 1 else "裏表紙"
@@ -163,14 +197,18 @@ def check_images(reader: PdfReader, covers: bool) -> None:
             notes.append(f"p{i}: 写真の色空間 {cs}")
     # pdfimages の結果とも突き合わせる
     notes.append(f"写真: {count}枚、最小の実効解像度 {min_dpi:.0f}dpi（基準 {MIN_DPI}dpi）" if count else "写真: なし")
+    if emoji_count:
+        notes.append(f"絵文字の絵: {emoji_count}か所（{len(emoji_kinds)}種類）、最小の実効解像度 {emoji_min_dpi:.0f}dpi（基準 {EMOJI_MIN_DPI}dpi）。写真の確かめからは外した")
 
 
-def check_pdfimages(path: str, n: int, covers: bool) -> None:
+def check_pdfimages(path: str, n: int, covers: bool, emoji_ids: set[int]) -> None:
     lines = run("pdfimages", "-list", path).splitlines()[2:]
     for line in lines:
         cols = line.split()
         if covers and int(cols[0]) in (1, n):
             continue  # 表紙・裏表紙は check_images で警告として扱う
+        if int(cols[10]) in emoji_ids:
+            continue  # 絵文字の絵は check_images で 600dpi を確かめる
         xppi, yppi = int(cols[12]), int(cols[13])
         if min(xppi, yppi) < MIN_DPI:
             fail(f"pdfimages: p{cols[0]} の画像が {xppi}x{yppi}ppi")
@@ -285,7 +323,7 @@ def check_margins(path: str, reader: PdfReader, covers: bool) -> None:
     last = n - 1 if covers else n
     items: dict[int, list] = {}
     for i, name, w, h, box, xo in image_placements(reader):
-        items.setdefault(i, []).append(("写真", None, box))
+        items.setdefault(i, []).append(("絵文字" if is_emoji(xo) else "写真", None, box))
     for i, box in form_placements(reader):
         items.setdefault(i, []).append(("字", None, box))
     for i, word, box in text_words(path):
@@ -351,7 +389,7 @@ def main() -> int:
     check_page_count(pages, args.binding, args.covers)
     check_fonts(args.pdf, reader)
     check_images(reader, args.covers)
-    check_pdfimages(args.pdf, pages, args.covers)
+    check_pdfimages(args.pdf, pages, args.covers, emoji_object_ids(reader))
     check_text_safe_area(args.pdf, pages)
     check_outlined_glyphs(reader)
     check_margins(args.pdf, reader, args.covers)

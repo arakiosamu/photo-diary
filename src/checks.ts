@@ -1,4 +1,5 @@
 import { graphemes } from './text';
+import { emojiKey, encodeEmoji } from './emoji';
 import { wrapText } from './wrap';
 import { CONTENT_W, DIARY, maxTextLines, mm } from './layout';
 
@@ -11,11 +12,14 @@ const EMOJI = /\p{Emoji_Presentation}|\p{Regional_Indicator}|[\u{1F000}-\u{1FAFF
 const CONTROL = /[\u0000-\u0009\u000B-\u001F\u007F-\u009F]/u;
 const PRIVATE = /[-\u{F0000}-\u{FFFFD}\u{100000}-\u{10FFFD}]/u;
 
-/** 印刷できない（PDF では「〓」になるか、省かれる）文字。絵文字・制御文字・外字。見た目の1文字ごとに、重ねずに返す。 */
+/**
+ * 印刷できない（PDF では「〓」になるか、省かれる）文字。絵にできない絵文字・制御文字・外字。見た目の1文字ごとに、重ねずに返す。
+ * 絵にできる絵文字（src/emoji.ts。Noto Color Emoji の絵がある）は、PDF に絵で入るので含めない。
+ */
 export function findUnprintable(text: string): string[] {
   const found = new Set<string>();
   for (const g of graphemes(text)) {
-    if (g === '\n') continue;
+    if (g === '\n' || emojiKey(g)) continue;
     if (EMOJI.test(g) || CONTROL.test(g) || PRIVATE.test(g)) found.add(g);
   }
   return [...found];
@@ -38,7 +42,8 @@ function approxEm(s: string): number {
 /** PDF での行数の目安（11pt・行送り17pt・幅118mm、ぶら下げなし）。 */
 export function estimateLines(text: string): { lines: number; maxLines: number; overflow: boolean } {
   const size = DIARY.textSize;
-  const lines = wrapText(text, mm(CONTENT_W), (s) => approxEm(s) * size, { hang: false });
+  // 絵にする絵文字は全角の1字（私用領域の1字に置き換えて数える。0x20000 より上なので全角）
+  const lines = wrapText(encodeEmoji(text), mm(CONTENT_W), (s) => approxEm(s) * size, { hang: false });
   while (lines.length && lines[lines.length - 1] === '') lines.pop();
   const max = maxTextLines();
   return { lines: lines.length, maxLines: max, overflow: lines.length > max };

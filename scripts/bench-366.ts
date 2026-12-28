@@ -3,12 +3,20 @@
  *   npx tsx --expose-gc scripts/bench-366.ts [one|monthly|both]
  * 写真は1枚およそ 1MB（noise 40）。写真なしの日を7日に1日混ぜる（sampleEntries と同じ並び）。
  * one: まとめて1回で作る。monthly: 月ごとに作って最後に1つにまとめる。
- * 結果は artifacts/bench-366.json に書き、PDF は artifacts/bench-366-*.pdf に置く（check_pdf で確かめる）。
+ * EMOJI=1 なら、毎日の文章に絵文字を3つ足す（60種類から順に。絵文字の絵の分の時間と大きさを測る）。
+ * 結果は artifacts/bench-366.json（EMOJI=1 は bench-366-emoji.json）に書き、PDF は artifacts/bench-366-*.pdf に置く（check_pdf で確かめる）。
  */
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { buildDiaryPdf, mergePdfs } from '../src/pdf';
 import { sampleEntries } from './sample-data';
 import type { PrintEntry } from '../src/types';
+import { loadEmojiFiles } from './emoji-loader';
+import { EMOJI_FILES } from '../src/emojiList';
+
+const withEmoji = process.env.EMOJI === '1';
+const tag = withEmoji ? '-emoji' : '';
+// 人の顔・食べ物・動物などの60種類（1つの文字の絵文字）
+const POOL = EMOJI_FILES.split(' ').filter((k) => /^1f[0-9a-f]{3}$/.test(k)).slice(300, 360).map((k) => String.fromCodePoint(parseInt(k, 16)));
 
 const mode = process.argv[2] ?? 'both';
 const font = new Uint8Array(readFileSync('public/fonts/NotoSansJP-Regular.ttf'));
@@ -22,12 +30,13 @@ const mb = (n: number) => Math.round(n / 1024 / 1024);
 
 console.log('見本の写真を作っています…');
 const t0 = Date.now();
-const entries = sampleEntries(366, { noise: 40, start: '2028-01-01' });
+const entries = sampleEntries(366, { noise: 40, start: '2028-01-01' }).map((e, i) =>
+  withEmoji ? { ...e, text: `${e.text}${POOL[(i * 3) % 60]}${POOL[(i * 3 + 1) % 60]}${POOL[(i * 3 + 2) % 60]}` } : e);
 const photoBytes = entries.reduce((a, e) => a + (e.photo?.jpeg.length ?? 0), 0);
 console.log(`366日（写真${entries.filter((e) => e.photo).length}枚、写真の合計 ${mb(photoBytes)}MB 相当。同じ画像を使い回すので実メモリはもっと少ない）: ${((Date.now() - t0) / 1000).toFixed(1)}秒`);
 
-const base = { binding: 'perfect' as const, covers: true, title: '写真日記 2028', from: '2028-01-01', to: '2028-12-31', folio: true, fontBytes: font, subsetWasm };
-const results: Record<string, unknown> = { days: 366, photos: entries.filter((e) => e.photo).length, photoMB: mb(photoBytes), node: process.version };
+const base = { binding: 'perfect' as const, covers: true, title: '写真日記 2028', from: '2028-01-01', to: '2028-12-31', folio: true, fontBytes: font, subsetWasm, loadEmoji: loadEmojiFiles };
+const results: Record<string, unknown> = { emoji: withEmoji, days: 366, photos: entries.filter((e) => e.photo).length, photoMB: mb(photoBytes), node: process.version };
 
 async function run(name: string, fn: () => Promise<Uint8Array>) {
   (globalThis as any).gc?.();
@@ -38,7 +47,7 @@ async function run(name: string, fn: () => Promise<Uint8Array>) {
   const bytes = await fn();
   const sec = (Date.now() - t) / 1000;
   sample();
-  const path = `artifacts/bench-366-${name}.pdf`;
+  const path = `artifacts/bench-366-${name}${tag}.pdf`;
   writeFileSync(path, bytes);
   const r = { seconds: Math.round(sec * 10) / 10, sizeMB: mb(bytes.length), peakRssMB: mb(peak), startRssMB: mb(before), path };
   console.log(name, r);
@@ -68,4 +77,4 @@ if (mode === 'monthly' || mode === 'both') {
   });
 }
 clearInterval(timer);
-writeFileSync('artifacts/bench-366.json', JSON.stringify(results, null, 2));
+writeFileSync(`artifacts/bench-366${tag}.json`, JSON.stringify(results, null, 2));

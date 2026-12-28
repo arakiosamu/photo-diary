@@ -1,3 +1,4 @@
+import { encodeEmoji } from '../src/emoji';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { PDFDict, PDFDocument, PDFName } from 'pdf-lib';
@@ -59,7 +60,9 @@ describe('画面の文章の描き方（SVG、PDF と同じ字形）', () => {
     expect(svg).toContain('aria-label="あ雪"');
     expect(svg.match(/<use /g)).toHaveLength(2);
     expect(glyphPath(gs[0].glyph)).toMatch(/^M/);
-    // Noto Sans JP にない字は「〓」（PDF と同じ）
-    expect(face.sanitize('雨😀')).toBe('雨〓');
+    // Noto Sans JP にない字は「〓」（PDF と同じ）。絵にできる絵文字は置き換えの1字（絵で描く）、絵のない並びは「〓」
+    expect(face.sanitize('雨\u{F8FF}')).toBe('雨〓');
+    expect(face.sanitize('雨😀')).toBe(`雨${encodeEmoji('😀')}`);
+    expect(face.sanitize('雨🐈‍🍊')).toBe('雨〓');
   });
 });

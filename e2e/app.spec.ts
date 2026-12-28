@@ -52,10 +52,10 @@ test('初回に中継の URL と合言葉を入れ、写真と文章を保存し
   await expect(page.locator('.photo-box img')).toBeVisible();
   const counter = page.locator('#counter');
   await expect(counter).toHaveText('残り 200 字');
-  await page.locator('#diary-text').fill('冬至の次の日。🍊 ゆず湯の残りでみかんを温めた。');
-  await expect(counter).toHaveText(`残り 176 字`);
-  // 絵文字は印刷できないと、入力中と保存の時に知らせる
-  await expect(page.locator('#text-warn')).toContainText('印刷できない字があります: 🍊');
+  await page.locator('#diary-text').fill('冬至の次の日。🍊🐈‍🍊 ゆず湯の残りでみかんを温めた。');
+  await expect(counter).toHaveText(`残り 175 字`);
+  // 絵にできる絵文字（🍊）は PDF にカラーの絵で入るので知らせない。絵のない並び（🐈‍🍊）は、入力中と保存の時に知らせる
+  await expect(page.locator('#text-warn')).toContainText('印刷できない字があります: 🐈‍🍊（');
   const dialogs: string[] = [];
   page.on('dialog', (d) => { dialogs.push(d.message()); void d.accept(); });
   await page.getByRole('button', { name: '保存する' }).click();
@@ -66,7 +66,7 @@ test('初回に中継の URL と合言葉を入れ、写真と文章を保存し
 
   expect(gas.folders).toEqual(['写真日記']);
   const entry = readJson(gas, '2026-12-23.json');
-  expect(entry).toMatchObject({ date: '2026-12-23', text: '冬至の次の日。🍊 ゆず湯の残りでみかんを温めた。', photoMeta: { width: 1600, height: 2400, originalOrientation: 6 } });
+  expect(entry).toMatchObject({ date: '2026-12-23', text: '冬至の次の日。🍊🐈‍🍊 ゆず湯の残りでみかんを温めた。', photoMeta: { width: 1600, height: 2400, originalOrientation: 6 } });
   const img = decodeJpeg(gas.file('2026-12-23.jpg')!.bytes);
   expect([img.width, img.height]).toEqual([1600, 2400]);
   // 向きの確認: 元の左上（赤）は、時計回りに90度回すと右上に来る
@@ -80,9 +80,9 @@ test('初回に中継の URL と合言葉を入れ、写真と文章を保存し
   await expect(page.getByRole('heading', { name: '2026年12月' })).toBeVisible();
   // カレンダーに写真の小さな画像が出る
   await expect(page.locator('.cal-day.has-thumb img')).toHaveCount(1);
-  await expect(page.locator('.entry-text').first()).toHaveText('冬至の次の日。🍊 ゆず湯の残りでみかんを温めた。');
+  await expect(page.locator('.entry-text').first()).toHaveText('冬至の次の日。🍊🐈‍🍊 ゆず湯の残りでみかんを温めた。');
   await page.getByRole('link', { name: /2026年12月23日（水）（記録あり）/ }).click();
-  await expect(page.locator('#diary-text')).toHaveValue('冬至の次の日。🍊 ゆず湯の残りでみかんを温めた。');
+  await expect(page.locator('#diary-text')).toHaveValue('冬至の次の日。🍊🐈‍🍊 ゆず湯の残りでみかんを温めた。');
   await expect(page.locator('.photo-box img')).toBeVisible();
   const photoBefore = gas.file('2026-12-23.jpg');
   await page.locator('#diary-text').fill('書き直した。');

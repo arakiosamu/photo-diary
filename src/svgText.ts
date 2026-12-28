@@ -3,6 +3,7 @@ import { planLine } from './spacing';
 import { wrapText } from './wrap';
 import { CONTENT_W, DIARY, FONT_ASCENT, maxTextLines, mm } from './layout';
 import { normalizeText, sanitizeForFont } from './text';
+import { emojiBox, emojiUrl, encodeEmoji, isEmojiPlaceholder, placeholderKey } from './emoji';
 
 /**
  * 画面で、その日の文章を PDF と同じ描き方で見せる（SVG）。
@@ -11,10 +12,20 @@ import { normalizeText, sanitizeForFont } from './text';
  */
 export interface OutlineFace {
   width(text: string, size: number): number;
-  /** 1行分の字形（x は pt、y はベースラインからのずれ） */
-  layout(text: string, size: number): { glyph: OutlineGlyph; key: string; x: number; dy: number; scale: number; stroke: number }[];
-  /** Noto Sans JP にない字を「〓」にする（PDF と同じ） */
+  /** 1行分の字形（x は pt、y はベースラインからのずれ）。emoji は絵文字の絵（bottom はベースラインから絵の下端まで） */
+  layout(text: string, size: number): LayoutItem[];
+  /** 絵にできる絵文字を置き換えの1字にし（src/emoji.ts）、Noto Sans JP にない字を「〓」にする（PDF と同じ） */
   sanitize(text: string): string;
+}
+
+export interface LayoutItem {
+  glyph: OutlineGlyph;
+  key: string;
+  x: number;
+  dy: number;
+  scale: number;
+  stroke: number;
+  emoji?: { key: string; bottom: number; side: number };
 }
 
 export function outlineFace(primary: OutlineFont | null, noto: OutlineFont, secondary?: { font: OutlineFont; face: OutlineFace }): OutlineFace {
@@ -55,7 +66,7 @@ export function outlineFace(primary: OutlineFont | null, noto: OutlineFont, seco
       });
       return out;
     },
-    sanitize: (text) => sanitizeForFont(text, (cp) => noto.hasGlyphForCodePoint(cp) || !!secondary?.font.hasGlyphForCodePoint(cp) || !!primary?.hasGlyphForCodePoint(cp)),
+    sanitize: (text) => sanitizeForFont(encodeEmoji(text), (cp) => isEmojiPlaceholder(cp) || noto.hasGlyphForCodePoint(cp) || !!secondary?.font.hasGlyphForCodePoint(cp) || !!primary?.hasGlyphForCodePoint(cp)),
   };
 }
 
@@ -94,7 +105,7 @@ export function wrapLikePdf(text: string, face: OutlineFace): { lines: string[];
 export function linesSvg(
   lines: string[],
   face: OutlineFace,
-  opts: { width: number; height: number; size?: number; lineGap?: number; label?: string; color?: string },
+  opts: { width: number; height: number; size?: number; lineGap?: number; label?: string; color?: string; emojiBase?: string },
 ): string {
   const size = opts.size ?? DIARY.textSize;
   const gap = opts.lineGap ?? DIARY.lineGap;
@@ -104,6 +115,11 @@ export function linesSvg(
     const base = size * FONT_ASCENT + i * gap;
     const parts: string[] = [];
     for (const g of face.layout(line, size)) {
+      if (g.emoji) {
+        const e = g.emoji;
+        parts.push(`<image href="${emojiUrl(e.key, opts.emojiBase)}" x="${r(g.x)}" y="${r(base - e.bottom - e.side)}" width="${r(e.side)}" height="${r(e.side)}"/>`);
+        continue;
+      }
       if (!g.glyph.path.commands.length) continue;
       if (!defs.has(g.key)) defs.set(g.key, glyphPath(g.glyph));
       const stroke = g.stroke ? ` stroke="currentColor" stroke-width="${r(g.stroke / g.scale)}"` : '';
@@ -146,7 +162,43 @@ export function spacedOutlineFace(face: OutlineFace, t: number): OutlineFace {
   };
 }
 
-/** 本文の字（画面）: 字間をそろえ（t）、見た目の大きさをそろえる（k）。PDF の bodyTextFace と同じ */
+/**
+ * 絵にする絵文字（置き換えの1字）を絵で描く字（画面。PDF の emojiFace と同じ大きさと位置）。
+ * 絵は linesSvg が <image> にする（使った絵文字の分だけ、ブラウザが public/emoji/ から読む）。
+ */
+export function emojiOutlineFace(face: OutlineFace, t: number): OutlineFace {
+  const split = (text: string) => {
+    const out: { emoji: boolean; text: string }[] = [];
+    for (const ch of text) {
+      const emoji = isEmojiPlaceholder(ch.codePointAt(0)!);
+      const last = out[out.length - 1];
+      if (last && !emoji && !last.emoji) last.text += ch;
+      else out.push({ emoji, text: ch });
+    }
+    return out;
+  };
+  return {
+    width: (text, size) => split(text).reduce((w, r) => w + (r.emoji ? size * t : face.width(r.text, size)), 0),
+    layout(text, size) {
+      const out: LayoutItem[] = [];
+      let pen = 0;
+      for (const r of split(text)) {
+        if (r.emoji) {
+          const b = emojiBox(size, size * t);
+          out.push({ glyph: EMPTY_GLYPH, key: 'e', x: pen, dy: 0, scale: 1, stroke: 0, emoji: { key: placeholderKey(r.text.codePointAt(0)!), ...b } });
+          pen += size * t;
+        } else {
+          for (const g of face.layout(r.text, size)) out.push({ ...g, x: g.x + pen });
+          pen += face.width(r.text, size);
+        }
+      }
+      return out;
+    },
+    sanitize: face.sanitize,
+  };
+}
+
+/** 本文の字（画面）: 字間をそろえ（t）、見た目の大きさをそろえる（k）、絵文字は絵にする。PDF の bodyTextFace と同じ */
 export function bodyOutlineFace(face: OutlineFace, k: number, t: number): OutlineFace {
-  return scaledOutlineFace(spacedOutlineFace(face, t), k);
+  return scaledOutlineFace(spacedOutlineFace(emojiOutlineFace(face, t), t), k);
 }

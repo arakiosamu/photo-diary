@@ -5,8 +5,10 @@ import { sizeAdjust, trackingOf } from './fontSizes';
 import { CONTENT_W, DIARY, TARGET_DPI, effectiveDpi, FONT_ASCENT, FONT_DESCENT, PAGE_H, PAGE_W, SAFE_MM, TRIM_BOX, contentLeft, fitPhoto, maxTextLines, mm, trimTopLeftToPdf } from './layout';
 import { formatJa, formatJaShort } from './dates';
 import { planPages, type Binding, type PagePlan } from './pagination';
-import { normalizeText } from './text';
+import { graphemes, normalizeText } from './text';
 import { findUnprintable } from './checks';
+import { emojiKey, emojiKeysIn, encodeEmoji, isEmojiLike, isEmojiPlaceholder } from './emoji';
+import { EmojiImages } from './emojiPdf';
 import { openBodyOutline } from './bodyFont';
 import { sanitizeForFont } from './text';
 export { sanitizeForFont };
@@ -56,6 +58,11 @@ export interface BuildOptions {
    * 表にない id の日は、本全体の本文フォント（bodyFontBytes）で描く
    */
   dayFonts?: Record<string, { bytes: Uint8Array | null; legacy?: { map: LegacyMapId; extra?: { bytes: Uint8Array; map: LegacyMapId } } | null; fallback?: Uint8Array | null }>;
+  /**
+   * 絵文字の絵（public/emoji/<名前>.png）を読む。名前の一覧を受け取り、読めた分を返す（読めなかった絵文字は「〓」になる）。
+   * ない時は、絵文字はすべて「〓」（今までどおり）
+   */
+  loadEmoji?: (keys: string[]) => Promise<Map<string, Uint8Array>>;
   /** harfbuzzjs の harfbuzz-subset.wasm */
   subsetWasm: Uint8Array | ArrayBuffer;
   /** 写真を埋め込む前に加工する（明るさ補正など）。JPEG を返す。 */
@@ -80,6 +87,10 @@ export interface BookReport {
   overflow: { date: string; lines: number; maxLines: number }[];
   /** 印刷面積率の全ページ平均（0〜1）。docs/print-spec.md の「印刷面積率の見積もり」の測り方 */
   areaRatio: number;
+  /** 絵を読めず「〓」にした絵文字（日ごと） */
+  missingEmoji: { date: string; chars: string[] }[];
+  /** PDF に入れた絵文字の絵の数（同じ絵は1回） */
+  emojiImages: number;
 }
 
 const INK = rgb(0.13, 0.13, 0.13);
@@ -118,7 +129,7 @@ function drawCentered(page: PDFPage, text: string, cf: TextFace, size: number, y
 }
 
 /** 書き出しとチェックで共通の下ごしらえ（並べ替え・字の置き換え・フォントのサブセットと読み込み）。 */
-async function prepare(opts: BuildOptions) {
+async function prepare(opts: BuildOptions, mode: 'check' | 'build') {
   const entries = [...opts.entries].sort((a, b) => a.date.localeCompare(b.date));
   const plan = planPages(opts.part ? opts.part.totalDiary : entries.length, opts.binding, opts.covers);
 
@@ -127,7 +138,20 @@ async function prepare(opts: BuildOptions) {
   const hasGlyph = (cp: number) => full.hasGlyphForCodePoint(cp);
   const title = sanitizeForFont(opts.title || '写真日記', hasGlyph);
   const period = `${formatJaShort(opts.from)} 〜 ${formatJaShort(opts.to)}`;
-  const texts = entries.map((e) => sanitizeForFont(normalizeText(e.text ?? ''), hasGlyph));
+  // 絵にできる絵文字は、私用領域の1字に置き換える（src/emoji.ts）。書き出しの時だけ、使った絵を読む
+  // （チェックは絵の一覧だけで決める。読めなかった絵は、書き出しで「〓」にして知らせる）
+  const raws = entries.map((e) => normalizeText(e.text ?? ''));
+  const emojiKeys = new Set<string>();
+  raws.forEach((t) => emojiKeysIn(encodeEmoji(t), emojiKeys));
+  const loaded = mode === 'build' && emojiKeys.size && opts.loadEmoji ? await opts.loadEmoji([...emojiKeys]) : new Map<string, Uint8Array>();
+  const usable = (key: string) => (mode === 'check' ? !!opts.loadEmoji : loaded.has(key));
+  const keepEmoji = (cp: number) => isEmojiPlaceholder(cp) || hasGlyph(cp);
+  const texts = raws.map((t) => sanitizeForFont(encodeEmoji(t, usable), keepEmoji));
+  /** 絵にできず「〓」にした絵文字（絵のない並びと、読めなかった絵） */
+  const missingEmoji = entries.flatMap((e, i) => {
+    const chars = [...new Set(graphemes(raws[i]).filter((g) => { const k = emojiKey(g); return k ? !usable(k) : isEmojiLike(g); }))];
+    return chars.length ? [{ date: e.date, chars }] : [];
+  });
   const used = new Set<number>();
   const addChars = (s: string) => { for (const ch of s) used.add(ch.codePointAt(0)!); };
   addChars(title + period + '0123456789〓〜　 ');
@@ -152,6 +176,7 @@ async function prepare(opts: BuildOptions) {
   doc.registerFontkit(fontkit);
   const font = await doc.embedFont(fontBytes, { subset: false });
   const glyphs = new GlyphCache(doc);
+  const emojiImages = new EmojiImages(doc, loaded);
   const metric = full as unknown as OutlineFont;
   // TrueType で埋め込みが許されるフォント（明朝体など）は、使った字だけのサブセットを埋め込む（同じファイルは1回だけ）。
   // それ以外（CFF の OpenType・古い Mac のかなフォント）は、字をアウトラインにして描く
@@ -200,15 +225,15 @@ async function prepare(opts: BuildOptions) {
   // 同じフォントを本文と表紙に使う時は1つの埋め込みを分け合うので、どちらも使った字全部（used）で作る
   const cf = await face(opts.covers ? opts.titleFontBytes : null, null, titleOutline, 'title', used, opts.titleFontFallback);
   // 本文（と日付）は、フォントごとの倍率で見た目の大きさをそろえる（行送り・枠はそのまま）
-  const bf = bodyTextFace(await face(opts.bodyFontBytes, opts.bodyLegacy, bodyOutline, 'body', used, opts.bodyFontFallback), sizeAdjust(opts.bodyFontId), trackingOf(opts.bodyFontId));
+  const bf = bodyTextFace(await face(opts.bodyFontBytes, opts.bodyLegacy, bodyOutline, 'body', used, opts.bodyFontFallback), sizeAdjust(opts.bodyFontId), trackingOf(opts.bodyFontId), emojiImages);
   const dayFaces = new Map<string, TextFace>();
   for (const id of dayIds) {
     const d = opts.dayFonts![id];
-    dayFaces.set(id, bodyTextFace(await face(d.bytes, d.legacy, dayOutlines.get(id)!, `body:${id}`, used, d.fallback), sizeAdjust(id), trackingOf(id)));
+    dayFaces.set(id, bodyTextFace(await face(d.bytes, d.legacy, dayOutlines.get(id)!, `body:${id}`, used, d.fallback), sizeAdjust(id), trackingOf(id), emojiImages));
   }
   /** その日の文章のフォント */
   const textFace = (e: PrintEntry) => (e.font && dayFaces.get(e.font)) || bf;
-  return { entries, plan, hasGlyph, title, period, texts, doc, font, cf, bf, textFace, cffFonts, subsetFonts };
+  return { entries, plan, hasGlyph, title, period, raws, texts, usable, missingEmoji, emojiImages, doc, font, cf, bf, textFace, cffFonts, subsetFonts };
 }
 
 
@@ -249,7 +274,7 @@ export interface BookCheck {
  * 印刷面積率は buildDiaryPdf と同じ見積もり（表紙は素材があれば100%）。
  */
 export async function checkBook(opts: BuildOptions): Promise<BookCheck> {
-  const { entries, plan, hasGlyph, texts, font, bf, cf, title, period, textFace } = await prepare(opts);
+  const { entries, plan, hasGlyph, raws, texts, usable, font, bf, cf, title, period, textFace } = await prepare(opts, 'check');
   const trimArea = TRIM_BOX.width * TRIM_BOX.height;
   const areas: number[] = [];
   const days: BookCheck['days'] = [];
@@ -261,9 +286,15 @@ export async function checkBook(opts: BuildOptions): Promise<BookCheck> {
     const bodyPage = idx + 1;
     const t = layoutText(texts[idx], textFace(entry));
     if (t.overflow) overflow.push({ date: entry.date, lines: t.lines.length, maxLines: t.maxLines });
-    const raw = normalizeText(entry.text ?? '');
-    const bad = new Set(findUnprintable(raw));
-    for (const ch of raw) if (ch !== '\n' && ch.codePointAt(0)! >= 0x20 && !hasGlyph(ch.codePointAt(0)!) && !/[\uFE00-\uFE0F\u200D]/u.test(ch)) bad.add(ch);
+    const bad = new Set<string>();
+    // 絵にできる絵文字は印刷できる。ほかは、印刷できない字（src/checks.ts）とフォントにない字
+    for (const g of graphemes(raws[idx])) {
+      if (g === '\n') continue;
+      const key = emojiKey(g);
+      if (key && usable(key)) continue;
+      if (key || findUnprintable(g).length) { bad.add(g); continue; }
+      for (const ch of g) if (ch.codePointAt(0)! >= 0x20 && !hasGlyph(ch.codePointAt(0)!) && !/[\uFE00-\uFE0F\u200D]/u.test(ch)) bad.add(ch);
+    }
     if (bad.size) unprintable.push({ date: entry.date, chars: [...bad] });
     const dpi = entry.photo ? effectiveDpi(entry.photo.width, entry.photo.height) : null;
     if (dpi !== null && dpi < TARGET_DPI) lowDpi.push({ date: entry.date, dpi: Math.round(dpi) });
@@ -288,7 +319,7 @@ function coverTitleSize(cf: TextFace, title: string): number {
 }
 
 export async function buildDiaryPdf(opts: BuildOptions): Promise<BuildResult> {
-  const { entries, plan, title, period, texts, doc, font, cf, bf, textFace, cffFonts, subsetFonts } = await prepare(opts);
+  const { entries, plan, title, period, texts, missingEmoji, emojiImages, doc, font, cf, bf, textFace, cffFonts, subsetFonts } = await prepare(opts, 'build');
   const part = opts.part;
   const first = !part || part.index === 0;
   const last = !part || part.index === part.count - 1;
@@ -381,7 +412,7 @@ export async function buildDiaryPdf(opts: BuildOptions): Promise<BuildResult> {
   fixCffFonts(doc, cffFonts);
   const bytes = await doc.save({ useObjectStreams: false });
   const areaRatio = areas.reduce((a, b) => a + b, 0) / Math.max(1, areas.length);
-  return { bytes, plan, report: { overflow, areaRatio } };
+  return { bytes, plan, report: { overflow, areaRatio, missingEmoji, emojiImages: emojiImages.count } };
 }
 
 /**

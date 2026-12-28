@@ -10,6 +10,7 @@ import { applyLut, brightenLut, DEFAULT_BRIGHTEN } from '../src/color';
 import { COVER_ARTS, COVER_KEYS, COVER_SETS, coverArt } from '../src/coverDesign';
 import type { CoverArt } from '../src/coverDesign';
 import { sampleEntries } from './sample-data';
+import { loadEmojiFiles } from './emoji-loader';
 
 const read = (rel: string) => new Uint8Array(readFileSync(new URL(rel, import.meta.url)));
 const font = read('../public/fonts/NotoSansJP-Regular.ttf');
@@ -58,6 +59,15 @@ const MINCHO_TEXTS = [
   '朝から雪。駅までの道で、子どもたちが小さな雪だるまを3つ作っていた。気温は-2℃。',
   'きょうは いちにち しずかな ひ。ほんを よんで、おちゃを のんだ。',
 ];
+
+// 絵文字の見本: 絵文字を何種類か含む日（ZWJ の組・肌の色・国旗・キーキャップ・FE0F つき。最後の日は絵のない並び＝「〓」）
+const EMOJI_TEXTS = [
+  'みかん🍊をたべた😀 おいしかった👍🏽',
+  'かぞく👨‍👩‍👧で旗🇯🇵をふった。1️⃣ばん❤️',
+  '🍊😀👍🏽👨‍👩‍👧🇯🇵1️⃣❤️ 絵文字だけの行と、ABC123 のまじった行。',
+  'ねこ🐈‍🍊（絵のない並び）と、ふつうの字。',
+];
+const EMOJI_FONT_IDS = ['default', 'shippori', 'aiko', 'amayadori', 'cinetime'];
 
 const lut = brightenLut(DEFAULT_BRIGHTEN);
 const brighten = async (bytes: Uint8Array) => {
@@ -180,6 +190,22 @@ const variants = [
       legacy: d.legacy ? { map: d.legacy.map, extra: d.legacy.extra ? { bytes: new Uint8Array(readFileSync(`public/fonts/extra/${d.legacy.extra.file}`)), map: d.legacy.extra.map } : undefined } : null,
     }])),
   },
+  // 絵文字の見本（本文のフォントごと。表紙なし・中綴じ）
+  ...BODY_FONTS.filter((f) => EMOJI_FONT_IDS.includes(f.id) && bytesFor(f) !== undefined).map((f) => ({
+    file: `artifacts/sample-emoji-${f.id}.pdf`,
+    label: `絵文字: ${f.label}`,
+    binding: 'saddle' as const,
+    covers: false,
+    coverArt: undefined,
+    transformPhoto: undefined,
+    entries: entries.slice(0, EMOJI_TEXTS.length).map((e, i) => ({ ...e, text: EMOJI_TEXTS[i] })),
+    bodyFontBytes: bytesFor(f),
+    bodyFontId: f.id,
+    bodyFontFallback: fallbackFor(BODY_FONTS, f),
+    bodyLegacy: f.legacy
+      ? { map: f.legacy.map, extra: f.legacy.extra ? { bytes: new Uint8Array(readFileSync(`public/fonts/extra/${f.legacy.extra.file}`)), map: f.legacy.extra.map } : undefined }
+      : null,
+  })),
   { file: 'artifacts/sample-saddle.pdf', label: '中綴じ・表紙なし', binding: 'saddle' as const, covers: false, coverArt: undefined, transformPhoto: undefined },
 ];
 for (const v of variants) {
@@ -201,9 +227,10 @@ for (const v of variants) {
     folio: true,
     fontBytes: font,
     subsetWasm,
+    loadEmoji: loadEmojiFiles,
     transformPhoto: v.transformPhoto,
     coverArt: v.coverArt,
   });
   writeFileSync(v.file, bytes);
-  console.log(`${v.file}（${v.label}）: ${plan.totalPages}ページ（日記${plan.diaryPages}、白紙${plan.blankPages}、本文${plan.bodyPages}）${(bytes.length / 1e6).toFixed(1)}MB、印刷面積率 平均${(report.areaRatio * 100).toFixed(1)}%${report.overflow.length ? `、あふれ: ${report.overflow.map((o) => `${o.date}（${o.lines}/${o.maxLines}行）`).join(' ')}` : ''}`);
+  console.log(`${v.file}（${v.label}）: ${plan.totalPages}ページ（日記${plan.diaryPages}、白紙${plan.blankPages}、本文${plan.bodyPages}）${(bytes.length / 1e6).toFixed(1)}MB、印刷面積率 平均${(report.areaRatio * 100).toFixed(1)}%${report.emojiImages ? `、絵文字の絵${report.emojiImages}個` : ''}${report.missingEmoji.length ? `、〓にした絵文字: ${report.missingEmoji.map((m) => m.chars.join('')).join(' ')}` : ''}${report.overflow.length ? `、あふれ: ${report.overflow.map((o) => `${o.date}（${o.lines}/${o.maxLines}行）`).join(' ')}` : ''}`);
 }

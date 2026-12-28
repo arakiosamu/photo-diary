@@ -261,3 +261,4 @@ textarea:focus, input:focus, select:focus { outline: 2px solid var(--accent); ou
 .comment-admin > summary { cursor: pointer; }
 .comment-admin textarea { width: 100%; box-sizing: border-box; font: inherit; }
 @media print { .mama-comment-slot { display: none; } }
+.css-text img.emoji, .excerpt-css img.emoji { width: 1em; height: 1em; vertical-align: -0.12em; }
