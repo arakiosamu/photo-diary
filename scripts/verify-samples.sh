@@ -15,7 +15,7 @@ $PY scripts/check_pdf.py artifacts/sample-dayfont.pdf --binding saddle || status
 for f in artifacts/sample-mincho-*.pdf; do
   $PY scripts/check_pdf.py "$f" --binding saddle --covers || status=1
 done
-for f in artifacts/body-*.pdf; do
+for f in artifacts/body-*.pdf artifacts/sample-emoji-*.pdf; do
   $PY scripts/check_pdf.py "$f" --binding saddle || status=1
 done
 # 表紙の解像度が足りない時に警告が出ることを確かめる（480px の画面用素材を表紙にした PDF）

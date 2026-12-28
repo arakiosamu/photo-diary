@@ -20,7 +20,9 @@ export function isFullWidth(cp: number): boolean {
     (cp >= 0xf900 && cp <= 0xfaff) ||
     (cp >= 0xff01 && cp <= 0xff60) ||
     (cp >= 0xffe0 && cp <= 0xffe6) ||
-    (cp >= 0x20000 && cp <= 0x3ffff)
+    (cp >= 0x20000 && cp <= 0x3ffff) ||
+    // 絵にする絵文字（src/emoji.ts で私用領域の1字に置き換えたもの）も全角の1字
+    (cp >= 0xf0000 && cp <= 0xffffd)
   );
 }
 

@@ -1,5 +1,6 @@
 import { PDFArray, PDFDict, PDFDocument, PDFFont, PDFName, PDFPage, PDFRef, TextRenderingMode, concatTransformationMatrix, drawObject, popGraphicsState, pushGraphicsState, setFillingColor, setLineWidth, setStrokingColor, setTextRenderingMode, type RGB, type Degrees } from 'pdf-lib';
 import { planLine } from './spacing';
+import { emojiBox, isEmojiPlaceholder, placeholderKey } from './emoji';
 
 /**
  * 文字を描く仕組み。選んだフォント（表紙用・本文用）の字はアウトライン（図形）にして描き、
@@ -381,7 +382,50 @@ export function spacedFace(face: TextFace, t: number): TextFace {
   };
 }
 
-/** 本文の字: 字間をそろえ（t）、見た目の大きさをそろえる（k） */
-export function bodyTextFace(face: TextFace, k: number, t: number): TextFace {
-  return scaledFace(spacedFace(face, t), k);
+/** 絵文字の絵を PDF に置く（src/emojiPdf.ts）。x・y は四角の左下、side は一辺（pt） */
+export interface EmojiPainter {
+  draw(page: PDFPage, key: string, x: number, y: number, side: number): void;
+}
+
+/**
+ * 絵にする絵文字（src/emoji.ts で私用領域の1字に置き換えたもの）を絵で描き、ほかの字は face で描く。
+ * 絵文字の送りは全角の箱の幅（大きさ × t）で、絵はその箱いっぱいの正方形にする。
+ */
+export function emojiFace(face: TextFace, t: number, painter: EmojiPainter): TextFace {
+  type Run = { emoji: boolean; text: string };
+  const runs = (text: string): Run[] => {
+    const out: Run[] = [];
+    for (const ch of text) {
+      const emoji = isEmojiPlaceholder(ch.codePointAt(0)!);
+      const last = out[out.length - 1];
+      if (last && last.emoji === emoji && !emoji) last.text += ch;
+      else out.push({ emoji, text: ch });
+    }
+    return out;
+  };
+  const runWidth = (r: Run, size: number) => (r.emoji ? size * t : face.width(r.text, size));
+  return {
+    width: (text, size) => runs(text).reduce((w, r) => w + runWidth(r, size), 0),
+    draw(page, text, o) {
+      const vertical = !!o.rotate && o.rotate.type === 'degrees' && o.rotate.angle === -90;
+      let x = o.x;
+      let y = o.y;
+      for (const r of runs(text)) {
+        const w = runWidth(r, o.size);
+        if (r.emoji) {
+          const b = emojiBox(o.size, w);
+          painter.draw(page, placeholderKey(r.text.codePointAt(0)!), vertical ? x : x, vertical ? y - w : y + b.bottom, b.side);
+        } else {
+          face.draw(page, r.text, { ...o, x, y });
+        }
+        if (vertical) y -= w;
+        else x += w;
+      }
+    },
+  };
+}
+
+/** 本文の字: 字間をそろえ（t）、見た目の大きさをそろえる（k）。emoji があれば絵文字を絵で描く（大きさ・字間も同じ） */
+export function bodyTextFace(face: TextFace, k: number, t: number, emoji?: EmojiPainter): TextFace {
+  return scaledFace(spacedFace(emoji ? emojiFace(face, t, emoji) : face, t), k);
 }

@@ -7,11 +7,12 @@ import {
   FOLDER_NAME, RELAY_VERSION, THUMBS_VERSION, TEXTS_VERSION, cardExcerpt, excerptMaybeCut, RelayClient, RelayError, checkRelayUrl, clearRelaySettings, loadRelaySettings, saveRelaySettings,
   type DayInfo, type DayPhoto,
 } from './relay';
-import { MAX_GRAPHEMES, graphemeCount, normalizeText } from './text';
+import { MAX_GRAPHEMES, graphemeCount, graphemes, normalizeText } from './text';
 import { processPhoto, brightenJpeg, makeThumb, type ProcessedPhoto } from './image';
 import { DIARY, MARGIN, CONTENT_W, TRIM_W_MM, TRIM_H_MM, contentLeft, effectiveDpi, maxTextLines, mm, TARGET_DPI } from './layout';
 import { BINDING_LABEL, planPages, splitVolumes, PageCountError, type Binding } from './pagination';
 import { estimateLines, findUnprintable } from './checks';
+import { emojiKey, emojiUrl } from './emoji';
 import { readJpegSize } from './exif';
 import { makeBackupParts, readBackupAll, type RestoreDay } from './backup';
 import { MAX_COMMENT_CHARS, mergeComments, withComment, type CommentMap } from './comments';
@@ -579,7 +580,7 @@ export class App {
       el.classList.add('excerpt-css');
       el.style.fontSize = `${sizeAdjust(fontId)}em`;
       void this.systemCssFamily(sys).then((fam) => { el.style.fontFamily = `'${fam}', serif`; }).catch(() => { /* そのまま */ });
-      return (raw: string) => { el.textContent = cardExcerpt(raw) || '（文章なし）'; };
+      return (raw: string) => { const t = cardExcerpt(raw); if (t) el.replaceChildren(...withEmojiImages(t)); else el.textContent = '（文章なし）'; };
     }
     let current = '';
     let drawnFor = -1;
@@ -709,7 +710,7 @@ export class App {
     if (cssFamily) {
       // OS のフォント（ヒラギノ明朝）は CSS の文字で描く（折り返しは画面の幅で。行数の確かめは同じ幅の字で数える）
       this.wrapRedraw.delete(el);
-      el.replaceChildren(h('div', { class: 'css-text', style: `font-family: '${cssFamily}', serif; font-size: ${sizeAdjust(fontId)}em` }, normalizeText(text)));
+      el.replaceChildren(h('div', { class: 'css-text', style: `font-family: '${cssFamily}', serif; font-size: ${sizeAdjust(fontId)}em` }, ...withEmojiImages(normalizeText(text))));
       const pdf = wrapLikePdf(text, face);
       return { lines: pdf.lines.length, maxLines: pdf.maxLines };
     }
@@ -1405,6 +1406,23 @@ export class App {
       return bytes;
     };
 
+    /** 絵文字の絵を、書き出しで使った分だけページから読む（読めなかった絵は返さない。PDF では「〓」） */
+    const loadEmoji = async (keys: string[]) => {
+      const out = new Map<string, Uint8Array>();
+      let next = 0;
+      const worker = async () => {
+        while (next < keys.length) {
+          const key = keys[next++];
+          try {
+            const r = await fetch(emojiUrl(key));
+            if (r.ok) out.set(key, new Uint8Array(await r.arrayBuffer()));
+          } catch { /* 読めなかった絵は「〓」にして知らせる */ }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(8, keys.length) }, worker));
+      return out;
+    };
+
     /** 日記とフォントを読み、PDF を作る材料をそろえる（チェックと書き出しで同じもの） */
     const loadInputs = async (): Promise<{ entries: PrintEntry[]; opts: Omit<BuildOptions, 'entries'> }> => {
       const days = selected();
@@ -1496,6 +1514,7 @@ export class App {
           dayFonts,
           embedCff,
           subsetWasm,
+          loadEmoji,
           coverArt: covers.checked ? { front: art(set.front, frontJpeg), back: art(set.back, backJpeg) } : undefined,
           transformPhoto: brighten.checked ? (b) => brightenJpeg(b, DEFAULT_BRIGHTEN) : undefined,
         },
@@ -1536,7 +1555,7 @@ export class App {
             c.lowDpi.map((x) => dayLink(x.date, `約${x.dpi}dpi`))),
           item(!c.overflow.length, '文章のあふれ', c.overflow.length ? `${c.overflow.length}日分の文章が枠（${maxTextLines()}行）に入りきりません。入りきらない行は印刷されません（文字は小さくしません）。` : 'すべて枠に入ります。',
             c.overflow.map((x) => dayLink(x.date, `${x.lines}行（${x.lines - x.maxLines}行あふれ）`))),
-          item(!c.unprintable.length, '印刷できない字', c.unprintable.length ? '絵文字など、PDF では「〓」になるか省かれる字があります。' : 'ありません。',
+          item(!c.unprintable.length, '印刷できない字', c.unprintable.length ? '絵にできない絵文字や外字など、PDF では「〓」になるか省かれる字があります（ふつうの絵文字は、PDF にカラーの絵で入ります）。' : 'ありません。',
             c.unprintable.map((x) => dayLink(x.date, x.chars.join(' ')))),
           item(c.areaRatio < 0.5, '印刷面積率（見積もり）', `全ページ平均で約${Math.round(c.areaRatio * 100)}%（50%未満が条件）。写真・文字・ページ番号の外枠の面積から見積もっています。`),
           item(true, 'ページ数', `本文${c.plan.bodyPages}ページ（日記${c.plan.diaryPages}ページ${c.plan.blankPages ? `＋白紙${c.plan.blankPages}ページ` : ''}）${c.plan.covers ? '＋表紙・裏表紙' : ''}。記録のない日はとばしています。`),
@@ -1603,6 +1622,12 @@ export class App {
       await show();
     };
 
+    /** 絵を読めず「〓」にした絵文字の知らせ（なければ null） */
+    const missingEmojiNote = (missing: { date: string; chars: string[] }[]) =>
+      missing.length
+        ? h('p', { class: 'warn' }, `絵文字の絵を読み込めず、「〓」にした字があります: ${missing.map((m) => `${formatJa(m.date)} ${m.chars.join(' ')}`).join('、')}。通信を確かめて、もう一度作ってください。`)
+        : null;
+
     const run = async (force: boolean) => {
       go.disabled = true;
       result.replaceChildren();
@@ -1626,10 +1651,11 @@ export class App {
           return h('span', { class: 'pdf-links' }, h('a', { class: 'btn primary', href: url, download: name }, label), h('a', { class: 'btn', href: url, target: '_blank', rel: 'noopener' }, '開いて確かめる'));
         };
         if (!monthly.checked) {
-          const { bytes, plan } = await buildDiaryPdf({ ...opts, entries, onProgress: (n, total) => (progress.textContent = `ページを作っています… ${n}/${total}`) });
+          const { bytes, plan, report } = await buildDiaryPdf({ ...opts, entries, onProgress: (n, total) => (progress.textContent = `ページを作っています… ${n}/${total}`) });
           progress.textContent = '';
           result.replaceChildren(
             h('p', {}, `できました: 全${plan.totalPages}ページ、${(bytes.length / 1024 / 1024).toFixed(1)}MB`),
+            ...[missingEmojiNote(report.missingEmoji)].filter((n): n is HTMLParagraphElement => !!n),
             pdfLink(bytes, `photo-diary_${from.value}_${to.value}_${kind}.pdf`, 'PDFを保存する'),
             guide,
           );
@@ -1650,9 +1676,11 @@ export class App {
         for (const [index, k] of keys.entries()) {
           const m = months.get(k)!;
           progress.textContent = `${k.replace('-', '年')}月分を作っています…（${index + 1}/${keys.length}）`;
-          const { bytes } = await buildDiaryPdf({ ...opts, entries: m, part: { index, count: keys.length, bodyStart, totalDiary: entries.length } });
+          const { bytes, report } = await buildDiaryPdf({ ...opts, entries: m, part: { index, count: keys.length, bodyStart, totalDiary: entries.length } });
           bodyStart += m.length;
           parts.push(bytes);
+          const note = missingEmojiNote(report.missingEmoji);
+          if (note) list.before(note);
           list.append(h('li', {}, `${k.replace('-', '年')}月（${m.length}日、${(bytes.length / 1024 / 1024).toFixed(1)}MB） `, pdfLink(bytes, `photo-diary_${k}_${kind}.pdf`, '保存')));
         }
         progress.textContent = '';
@@ -1768,4 +1796,22 @@ function coverPreview(spec: CoverArtSpec, title: string | null, period: string, 
 /** フォントを選ぶ一覧の行（名前・特徴の1文・名前をそのフォントで描くための定義） */
 function fontChoices(list: TitleFontDef[]): FontChoice[] {
   return list.map((f) => ({ value: f.id, label: f.label, note: f.note, def: f }));
+}
+
+/**
+ * CSS の文字で描く時（ヒラギノ明朝）も、絵にできる絵文字は印刷と同じ絵（public/emoji/）にする。
+ * 絵は使った絵文字の分だけ、ブラウザが読む。
+ */
+function withEmojiImages(text: string): (Node | string)[] {
+  const out: (Node | string)[] = [];
+  let run = '';
+  for (const g of graphemes(text)) {
+    const key = emojiKey(g);
+    if (!key) { run += g; continue; }
+    if (run) out.push(run);
+    run = '';
+    out.push(h('img', { class: 'emoji', src: emojiUrl(key), alt: g, draggable: 'false' }));
+  }
+  if (run) out.push(run);
+  return out;
 }

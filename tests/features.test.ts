@@ -35,9 +35,11 @@ function exifJpeg(dateTime: string, little = true): Uint8Array {
 }
 
 describe('保存の時の確かめ', () => {
-  it('絵文字・制御文字・外字を見つける。ふつうの字・記号は通す', () => {
-    expect(findUnprintable('今日は晴れ😀。家族👨‍👩‍👧で🇯🇵')).toEqual(['😀', '👨‍👩‍👧', '🇯🇵']);
-    expect(findUnprintable('ハート❤️と\u0007と')).toEqual(['❤️', '\u0007', '']);
+  it('絵にできない絵文字・制御文字・外字を見つける。絵にできる絵文字・ふつうの字・記号は通す', () => {
+    // 絵にできる絵文字（Noto Color Emoji の絵がある）は、PDF にカラーの絵で入るので知らせない
+    expect(findUnprintable('今日は晴れ😀。家族👨‍👩‍👧で🇯🇵 👍🏽 1️⃣ ❤️')).toEqual([]);
+    // 絵のない並び（Noto にない ZWJ の組）・制御文字・外字は知らせる
+    expect(findUnprintable('ねこ🐈‍🍊と\u0007と')).toEqual(['🐈‍🍊', '\u0007', '']);
     expect(findUnprintable('ABC、①②〜※©™「」…\n改行')).toEqual([]);
   });
   it('行数の目安: 200字は8行に入る。改行が多いとあふれる', () => {

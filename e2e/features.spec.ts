@@ -177,7 +177,7 @@ test('200字の文章と改行の多い文章: 200字は8行に収まり、改�
 test('本を作る: チェック一覧・本文のプレビュー・月ごとの書き出しと1つへの結合', async ({ page }) => {
   const gas = new GasSandbox();
   const entries = sampleEntries(30, { start: '2026-12-10' });
-  entries[2] = { ...entries[2], text: '絵文字😀が入った日。' };
+  entries[2] = { ...entries[2], text: '絵文字😀と🐈‍🍊が入った日。' };
   entries[3] = { ...entries[3], photo: { ...entries[3].photo!, jpeg: jpegWithMeta(800, 600) as unknown as Uint8Array, width: 800, height: 600 } };
   await seed(gas, entries);
   await setupMocks(page, gas);
@@ -190,7 +190,9 @@ test('本を作る: チェック一覧・本文のプレビュー・月ごとの
   const items = page.locator('.check-list > li');
   await expect(items).toHaveCount(5, { timeout: 60_000 });
   await expect(items.filter({ hasText: '写真の解像度' })).toContainText('2026年12月13日（日） 約172dpi');
-  await expect(items.filter({ hasText: '印刷できない字' })).toContainText('😀');
+  // 絵にできる絵文字（😀）は知らせず、絵のない並び（🐈‍🍊）だけ知らせる
+  await expect(items.filter({ hasText: '印刷できない字' })).toContainText('🐈‍🍊');
+  await expect(items.filter({ hasText: '印刷できない字' })).not.toContainText('😀');
   await expect(items.filter({ hasText: '印刷面積率' })).toHaveClass(/ok/);
   await expect(items.filter({ hasText: '文章のあふれ' })).toHaveClass(/ok/);
   // プレビュー: 1ページ目は右（左は表紙の裏）、選ぶと見開きが変わる
