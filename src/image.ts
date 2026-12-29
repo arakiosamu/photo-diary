@@ -97,12 +97,12 @@ export async function makeThumb(jpeg: Blob): Promise<Blob | null> {
  * canvas で描き直すので、EXIF（位置情報・撮影日・機種など）は新しい JPEG に入らない。
  * 長辺 2400px（写真枠 118x118mm で 500dpi 以上）を上限に、元が小さければそのまま。
  */
-export async function processPhoto(file: Blob): Promise<ProcessedPhoto> {
+export async function processPhoto(file: Blob, opts: { maxEdge?: number; quality?: number } = {}): Promise<ProcessedPhoto> {
   const head = new Uint8Array(await file.slice(0, 256 * 1024).arrayBuffer());
   const orientation = readJpegOrientation(head);
   const dateTaken = readJpegDateTaken(head);
   const img = await decode(file, orientation);
-  const { width, height } = targetSize(img.width, img.height);
+  const { width, height } = targetSize(img.width, img.height, opts.maxEdge ?? MAX_LONG_EDGE);
   const canvas = makeCanvas(width, height);
   const ctx = canvas.getContext('2d')!;
   ctx.imageSmoothingEnabled = true;
@@ -120,7 +120,7 @@ export async function processPhoto(file: Blob): Promise<ProcessedPhoto> {
     ctx.drawImage(img.source, 0, 0, width, height);
   }
   if ('close' in img.source && typeof (img.source as ImageBitmap).close === 'function') (img.source as ImageBitmap).close();
-  const blob = await toJpeg(canvas, 0.9);
+  const blob = await toJpeg(canvas, opts.quality ?? 0.9);
   const thumb = await thumbFrom(canvas, width, height);
   return { blob, width, height, orientation, sourceWidth: img.width, sourceHeight: img.height, thumb, dateTaken };
 }

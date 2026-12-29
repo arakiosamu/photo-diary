@@ -10,6 +10,7 @@ import { commentsEntry, parseComments, type CommentMap } from './comments';
  *   photo-diary-backup/YYYY-MM-DD.jpg  … 写真（ドライブにあるものそのまま）。2枚以上の日は、1枚目がこれ
  *   photo-diary-backup/YYYY-MM-DD_2.jpg … 2枚目（_3・_4 も同じ）。並び順どおりの番号（ドライブの置き場の番号ではない）
  *   photo-diary-backup/comments.json   … ママからのコメント（ドライブの 0000-00-00.json と同じ形。コメントがある時だけ）
+ *   photo-diary-backup/comment-YYYY-MM-DD_1.jpg … コメントの写真（_2〜_4 も。並び順どおりの番号。ドライブの置き場の番号ではない）
  */
 export const BACKUP_DIR = 'photo-diary-backup';
 
@@ -29,7 +30,13 @@ export function backupPhotoName(date: Ymd, i: number): string {
 
 export const COMMENTS_FILE = 'comments.json';
 
-export function makeBackupParts(days: BackupDay[], now = new Date(), comments: CommentMap = new Map()): Uint8Array[] {
+/** ZIP の中のコメントの写真のファイル名（i は並び順。0 が1枚目） */
+export function commentPhotoName(date: Ymd, i: number): string {
+  return `comment-${date}_${i + 1}.jpg`;
+}
+
+/** commentPhotos: コメントの写真（日ごとに並び順。読めなかった写真は入れない） */
+export function makeBackupParts(days: BackupDay[], now = new Date(), comments: CommentMap = new Map(), commentPhotos: Map<Ymd, Uint8Array[]> = new Map()): Uint8Array[] {
   const enc = new TextEncoder();
   const files: ZipInput[] = [
     {
@@ -46,6 +53,9 @@ export function makeBackupParts(days: BackupDay[], now = new Date(), comments: C
     photos.forEach((p, i) => files.push({ name: `${BACKUP_DIR}/${backupPhotoName(d.date, i)}`, data: p, date }));
   }
   if (comments.size) files.push({ name: `${BACKUP_DIR}/${COMMENTS_FILE}`, data: enc.encode(JSON.stringify(commentsEntry(comments), null, 2)), date: now });
+  for (const date of [...comments.keys()].sort()) {
+    (commentPhotos.get(date) ?? []).forEach((p, i) => files.push({ name: `${BACKUP_DIR}/${commentPhotoName(date, i)}`, data: p, date: now }));
+  }
   return makeZipParts(files);
 }
 
@@ -65,8 +75,11 @@ export async function readBackup(bytes: Uint8Array): Promise<RestoreDay[]> {
   return (await readBackupAll(bytes)).days;
 }
 
-/** 日記と、ママからのコメント（comments.json。前の版の ZIP にはない）を読む。 */
-export async function readBackupAll(bytes: Uint8Array): Promise<{ days: RestoreDay[]; comments: CommentMap }> {
+/**
+ * 日記と、ママからのコメント（comments.json。前の版の ZIP にはない）を読む。
+ * commentPhotos はコメントの写真を日ごとに並び順で取り出す（前の版の ZIP にはない）。
+ */
+export async function readBackupAll(bytes: Uint8Array): Promise<{ days: RestoreDay[]; comments: CommentMap; commentPhotos: Map<Ymd, (() => Promise<Uint8Array>)[]> }> {
   const entries = readZip(bytes);
   const byName = new Map(entries.map((e) => [e.name.split('/').pop()!, e]));
   const days: RestoreDay[] = [];
@@ -105,6 +118,16 @@ export async function readBackupAll(bytes: Uint8Array): Promise<{ days: RestoreD
       throw new Error(`${COMMENTS_FILE} を読めませんでした。`);
     }
   }
+  const commentPhotos = new Map<Ymd, (() => Promise<Uint8Array>)[]>();
+  for (const date of comments.keys()) {
+    const list: (() => Promise<Uint8Array>)[] = [];
+    for (let i = 0; i < 4; i++) {
+      const f = byName.get(commentPhotoName(date, i));
+      if (!f) break;
+      list.push(() => f.read());
+    }
+    if (list.length) commentPhotos.set(date, list);
+  }
   if (!days.length && !comments.size) throw new Error('この ZIP には日記が入っていません（YYYY-MM-DD.json がありません）。');
-  return { days: days.sort((a, b) => a.date.localeCompare(b.date)), comments };
+  return { days: days.sort((a, b) => a.date.localeCompare(b.date)), comments, commentPhotos };
 }

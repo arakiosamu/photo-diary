@@ -18,7 +18,7 @@ import { estimateLines, findUnprintable } from './checks';
 import { emojiKey, emojiUrl } from './emoji';
 import { readJpegSize } from './exif';
 import { makeBackupParts, readBackupAll, type RestoreDay } from './backup';
-import { MAX_COMMENT_CHARS, mergeComments, withComment, type CommentMap } from './comments';
+import { COMMENT_PHOTO_EDGE, MAX_COMMENT_CHARS, MAX_COMMENT_PHOTOS, mergeComments, samePhotos, withComment, type CommentMap, type DayComment } from './comments';
 import type { BookCheck, BuildOptions } from './pdf';
 import type { OutlineFace } from './svgText';
 import type { OutlineFont } from './textface';
@@ -108,6 +108,8 @@ export class App {
   private commentsLoadedAt = 0;
   /** いまの画面のコメントの表示を描き直す（コメントを読み直した時に呼ぶ） */
   private onCommentsChanged: (() => void) | null = null;
+  /** コメントの写真（日付#置き場#更新日時 → object URL。読めなかった時は null）。折りたたみを開いた時に読む */
+  private commentPhotoUrls = new Map<string, Promise<string | null>>();
 
   constructor(private root: HTMLElement, private fontSources: FontSources = {}) {}
 
@@ -246,7 +248,7 @@ export class App {
     try {
       const got = await relay.getComments();
       if (relay !== this.relay) return;
-      const changed = got.size !== this.comments.size || [...got].some(([d, c]) => this.comments.get(d)?.text !== c.text);
+      const changed = got.size !== this.comments.size || [...got].some(([d, c]) => this.comments.get(d)?.text !== c.text || !samePhotos(this.comments.get(d)?.photos, c.photos));
       this.comments = got;
       this.commentsLoadedAt = Date.now();
       if (changed) this.onCommentsChanged?.();
@@ -385,21 +387,59 @@ export class App {
   private commentForm(): HTMLElement {
     const date = h('input', { type: 'date', id: 'comment-date', value: today() }) as HTMLInputElement;
     const text = h('textarea', { id: 'comment-text', rows: 4, maxlength: MAX_COMMENT_CHARS }) as HTMLTextAreaElement;
+    // 写真（目立たせない）: 今の枚数と、足す・外す
+    const files = h('input', { type: 'file', id: 'comment-photos', accept: 'image/*', multiple: true, class: 'small' }) as HTMLInputElement;
+    const removeAll = h('input', { type: 'checkbox', id: 'comment-photos-remove' }) as HTMLInputElement;
+    const photoNote = h('span', { class: 'small muted' });
+    const removeRow = h('label', { class: 'small muted', for: 'comment-photos-remove' }, removeAll, ' いまの写真を外す');
     const status = h('p', { class: 'small', role: 'status' });
-    const fill = () => { text.value = this.comments.get(date.value)?.text ?? ''; status.textContent = ''; };
+    const fill = () => {
+      const c = this.comments.get(date.value);
+      text.value = c?.text ?? '';
+      const n = c?.photos?.length ?? 0;
+      photoNote.textContent = n ? `いまの写真: ${n}枚` : '';
+      removeRow.hidden = !n;
+      removeAll.checked = false;
+      files.value = '';
+      status.textContent = '';
+    };
     date.addEventListener('change', fill);
     fill();
-    const save = async (value: string) => {
+    const save = async (value: string, clear = false) => {
       if (!isYmd(date.value)) { status.textContent = '日付を選んでください。'; return; }
+      const d = date.value;
+      const picked = clear ? [] : [...(files.files ?? [])];
       status.textContent = 'Google ドライブに保存しています…';
       try {
         const latest = await this.relay!.getComments();
-        const next = withComment(latest, date.value, value);
+        const prev = latest.get(d)?.photos ?? [];
+        const kept = clear || removeAll.checked ? [] : prev;
+        if (kept.length + picked.length > MAX_COMMENT_PHOTOS) throw new Error(`写真は${MAX_COMMENT_PHOTOS}枚までです（いま${kept.length}枚）。`);
+        let next: CommentMap;
+        let remove: number[] = [];
+        if (picked.length || kept.length !== prev.length) {
+          const fresh = [];
+          for (const f of picked) {
+            status.textContent = `写真を縮めています… ${fresh.length + 1}/${picked.length}`;
+            const p = await processPhoto(f, { maxEdge: COMMENT_PHOTO_EDGE, quality: 0.85 });
+            fresh.push({ blob: p.blob, width: p.width, height: p.height });
+          }
+          // 文面のチェック（長すぎるなど）を、写真を送る前にする
+          withComment(latest, d, value);
+          status.textContent = 'Google ドライブに保存しています…';
+          const stored = await this.relay!.storeCommentPhotos(d, [...kept, ...fresh], prev);
+          next = withComment(latest, d, value, new Date(), stored.photos);
+          remove = stored.remove;
+        } else {
+          next = withComment(latest, d, value);
+        }
+        if (!next.has(d)) remove = prev.map((p) => p.slot);
         await this.relay!.saveComments(next);
+        await this.relay!.deleteCommentPhotos(d, remove);
         this.comments = next;
         this.commentsLoadedAt = Date.now();
-        text.value = next.get(date.value)?.text ?? '';
-        status.textContent = next.has(date.value) ? `${formatJa(date.value)}のコメントを保存しました。` : `${formatJa(date.value)}のコメントを消しました。`;
+        fill();
+        status.textContent = next.has(d) ? `${formatJa(d)}のコメントを保存しました。` : `${formatJa(d)}のコメントを消しました。`;
       } catch (e) {
         status.textContent = `保存できませんでした: ${e instanceof Error ? e.message : String(e)}`;
       }
@@ -411,9 +451,11 @@ export class App {
       h('p', { class: 'small muted' }, 'その日の記録の画面に、折りたたみで出ます。本の PDF には入りません。'),
       h('div', { class: 'field' }, h('label', { for: 'comment-date' }, '日付'), date),
       h('div', { class: 'field' }, h('label', { for: 'comment-text' }, 'コメント'), text),
+      h('div', { class: 'field comment-photo-field' },
+        h('label', { class: 'small muted', for: 'comment-photos' }, `写真を足す（${MAX_COMMENT_PHOTOS}枚まで）`), files, photoNote, removeRow),
       h('div', { class: 'suggest-row' },
         h('button', { class: 'btn', type: 'button', onclick: () => void save(text.value) }, 'コメントを保存'),
-        h('button', { class: 'btn link danger', type: 'button', onclick: () => { if (confirm('この日のコメントを消しますか？')) void save(''); } }, 'この日のコメントを消す'),
+        h('button', { class: 'btn link danger', type: 'button', onclick: () => { if (confirm('この日のコメントを消しますか？（写真も外します）')) void save('', true); } }, 'この日のコメントを消す'),
       ),
       status,
     );
@@ -1115,13 +1157,14 @@ export class App {
 
     // ママからのコメント（ある日だけ。最初は閉じておく。印刷には出さない）
     const commentSlot = h('div', { class: 'mama-comment-slot' });
+    let shown: DayComment | null = null;
     const showComment = () => {
       const c = this.comments.get(date);
       const old = commentSlot.querySelector('details');
-      if (!c) { commentSlot.replaceChildren(); return; }
-      if (old && old.querySelector('.mama-comment-text')?.textContent === c.text) return;
-      const details = h('details', { class: 'mama-comment', open: !!old?.open }, h('summary', {}, 'ママからのコメント'), h('div', { class: 'mama-comment-text' }, c.text));
-      commentSlot.replaceChildren(details);
+      if (!c) { commentSlot.replaceChildren(); shown = null; return; }
+      if (old && shown && shown.text === c.text && shown.updatedAt === c.updatedAt && samePhotos(shown.photos, c.photos)) return;
+      shown = c;
+      commentSlot.replaceChildren(this.commentView(date, c, !!old?.open));
     };
     showComment();
     this.onCommentsChanged = showComment;
@@ -1167,6 +1210,77 @@ export class App {
     );
   }
 
+  /**
+   * 記録の画面の「ママからのコメント」の折りたたみ。文面の下に写真を並べる。
+   * 写真は折りたたみを開いた時に初めて読む（開かない限り、写真の get を送らない）。押すと大きく見る。
+   */
+  private commentView(date: Ymd, c: DayComment, open: boolean): HTMLElement {
+    const photos = c.photos ?? [];
+    const grid = photos.length
+      ? h('div', { class: 'mama-comment-photos', 'data-count': String(photos.length) },
+          ...photos.map((p, i) => h('button', {
+            type: 'button',
+            class: 'mama-comment-photo',
+            'aria-label': `ママからの写真 ${i + 1}枚目を大きく見る`,
+            style: p.width && p.height ? `aspect-ratio:${p.width}/${p.height}` : undefined,
+          })))
+      : null;
+    const details = h('details', { class: 'mama-comment', open },
+      h('summary', {}, 'ママからのコメント', photos.length ? h('span', { class: 'mama-comment-count' }, `（写真${photos.length}枚）`) : null),
+      c.text ? h('div', { class: 'mama-comment-text' }, c.text) : null,
+      grid,
+    ) as HTMLDetailsElement;
+    let loaded = false;
+    const load = () => {
+      if (loaded || !details.open || !grid) return;
+      loaded = true;
+      const buttons = [...grid.children] as HTMLButtonElement[];
+      photos.forEach((p, i) => {
+        const btn = buttons[i];
+        btn.classList.add('loading');
+        void this.commentPhotoUrl(date, p.slot, c.updatedAt).then((url) => {
+          btn.classList.remove('loading');
+          if (!url) { btn.replaceChildren(h('span', { class: 'small muted' }, '写真を読めませんでした')); btn.disabled = true; return; }
+          btn.replaceChildren(h('img', { src: url, alt: `ママからの写真 ${i + 1}枚目` }));
+          btn.onclick = () => this.showLightbox(url, `ママからの写真 ${i + 1}枚目`);
+        });
+      });
+    };
+    details.addEventListener('toggle', load);
+    queueMicrotask(load);
+    return details;
+  }
+
+  /** コメントの写真の object URL（同じ写真は1回だけ読む。読めなかった時は次に開いた時に読み直す） */
+  private commentPhotoUrl(date: Ymd, slot: number, updatedAt: string): Promise<string | null> {
+    const key = `${date}#${slot}#${updatedAt}`;
+    let p = this.commentPhotoUrls.get(key);
+    if (!p) {
+      const relay = this.relay!;
+      p = relay.getCommentPhoto(date, slot).then(
+        (bytes) => (bytes ? URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'image/jpeg' })) : null),
+        () => null,
+      );
+      void p.then((u) => { if (!u) this.commentPhotoUrls.delete(key); });
+      this.commentPhotoUrls.set(key, p);
+    }
+    return p;
+  }
+
+  /** 写真を画面いっぱいに大きく見る（押すか Esc で閉じる） */
+  private showLightbox(url: string, alt: string) {
+    const dialog = h('dialog', { class: 'lightbox', 'aria-label': alt },
+      h('img', { src: url, alt }),
+      h('button', { type: 'button', class: 'lightbox-close', 'aria-label': '閉じる' }, '×'),
+    ) as HTMLDialogElement;
+    const close = () => { if (dialog.open) dialog.close(); dialog.remove(); };
+    dialog.addEventListener('click', close);
+    dialog.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+    document.body.append(dialog);
+    if (typeof dialog.showModal === 'function') dialog.showModal();
+    else dialog.setAttribute('open', '');
+  }
+
   // ---------- バックアップ（ZIP）と復元 ----------
 
   private renderBackup() {
@@ -1190,11 +1304,25 @@ export class App {
         // コメントはドライブの最新を入れる（読めなければ書き出さない）
         this.comments = await this.relay!.getComments();
         this.commentsLoadedAt = Date.now();
-        const blob = new Blob(makeBackupParts(days, new Date(), this.comments) as BlobPart[], { type: 'application/zip' });
+        // コメントの写真（並び順。読めなかった写真は入れない）
+        const commentPhotos = new Map<Ymd, Uint8Array[]>();
+        const withPhotos = [...this.comments].filter(([, c]) => c.photos?.length);
+        let cdone = 0;
+        for (const [d, c] of withPhotos) {
+          status.textContent = `ママからのコメントの写真を読んでいます… ${cdone}/${withPhotos.length}`;
+          const list: Uint8Array[] = [];
+          for (const p of c.photos!) {
+            const bytes = await this.relay!.getCommentPhoto(d, p.slot);
+            if (bytes) list.push(bytes);
+          }
+          commentPhotos.set(d, list);
+          cdone++;
+        }
+        const blob = new Blob(makeBackupParts(days, new Date(), this.comments, commentPhotos) as BlobPart[], { type: 'application/zip' });
         const url = URL.createObjectURL(blob);
         status.textContent = '';
         out.replaceChildren(
-          h('p', {}, `できました: ${days.length}日分（写真${days.reduce((n, d) => n + d.photos.length, 0)}枚${this.comments.size ? `、ママからのコメント${this.comments.size}日分` : ''}）、${(blob.size / 1024 / 1024).toFixed(1)}MB`),
+          h('p', {}, `できました: ${days.length}日分（写真${days.reduce((n, d) => n + d.photos.length, 0)}枚${this.comments.size ? `、ママからのコメント${this.comments.size}日分` : ''}${commentPhotos.size ? `（写真${[...commentPhotos.values()].reduce((n, l) => n + l.length, 0)}枚）` : ''}）、${(blob.size / 1024 / 1024).toFixed(1)}MB`),
           h('a', { class: 'btn primary', href: url, download: `photo-diary-backup_${today()}.zip` }, 'ZIPを保存する'),
         );
       } catch (e) {
@@ -1213,9 +1341,11 @@ export class App {
     const restoreBtn = h('button', { class: 'btn primary', type: 'button', disabled: true }, 'ドライブに戻す') as HTMLButtonElement;
     let restoreDays: RestoreDay[] = [];
     let restoreComments: CommentMap = new Map();
+    let restoreCommentPhotos = new Map<Ymd, (() => Promise<Uint8Array>)[]>();
     file.addEventListener('change', async () => {
       restoreDays = [];
       restoreComments = new Map();
+      restoreCommentPhotos = new Map();
       restoreBtn.disabled = true;
       restoreInfo.replaceChildren();
       const f = file.files?.[0];
@@ -1224,6 +1354,7 @@ export class App {
         const got = await readBackupAll(new Uint8Array(await f.arrayBuffer()));
         restoreDays = got.days;
         restoreComments = got.comments;
+        restoreCommentPhotos = got.commentPhotos;
         const exists = restoreDays.filter((d) => this.state.days.has(d.date)).length;
         const commentNote = restoreComments.size ? `ママからのコメント${restoreComments.size}日分。` : '';
         restoreInfo.replaceChildren(h('p', {}, restoreDays.length
@@ -1239,7 +1370,7 @@ export class App {
       const targets = restoreDays.filter((d) => overwrite || !this.state.days.has(d.date));
       const over = targets.filter((d) => this.state.days.has(d.date)).length;
       // コメントはドライブの最新と合わせる（すでにある日は、上書きを選んだ時だけ ZIP の内容にする）
-      let mergedComments: { map: CommentMap; changed: number } = { map: this.comments, changed: 0 };
+      let mergedComments: { map: CommentMap; changed: number; dates: Ymd[] } = { map: this.comments, changed: 0, dates: [] };
       if (restoreComments.size) {
         try {
           this.comments = await this.relay!.getComments();
@@ -1261,8 +1392,26 @@ export class App {
       if (mergedComments.changed) {
         status.textContent = 'ママからのコメントを戻しています…';
         try {
-          await this.relay!.saveComments(mergedComments.map);
-          this.comments = mergedComments.map;
+          // コメントの写真を先に送る（置き場は決め直す）。ドライブにあった日の前の写真は、コメントを保存したあとで消す
+          const map: CommentMap = new Map(mergedComments.map);
+          const removes: [Ymd, number[]][] = [];
+          for (const d of mergedComments.dates) {
+            const c = map.get(d)!;
+            const items: { blob: Blob; width: number; height: number }[] = [];
+            for (const read of restoreCommentPhotos.get(d) ?? []) {
+              const bytes = await read();
+              const size = readJpegSize(bytes);
+              if (size) items.push({ blob: new Blob([bytes as BlobPart], { type: 'image/jpeg' }), ...size });
+            }
+            const stored = await this.relay!.storeCommentPhotos(d, items, this.comments.get(d)?.photos ?? []);
+            const { photos: _p, ...rest } = c;
+            if (rest.text || stored.photos.length) map.set(d, { ...rest, ...(stored.photos.length ? { photos: stored.photos } : {}) });
+            else map.delete(d);
+            removes.push([d, stored.remove]);
+          }
+          await this.relay!.saveComments(map);
+          for (const [d, slots] of removes) await this.relay!.deleteCommentPhotos(d, slots);
+          this.comments = map;
           commentsDone = mergedComments.changed;
         } catch (e) {
           commentError = `ママからのコメントを戻せませんでした: ${e instanceof Error ? e.message : String(e)}（もう一度「ドライブに戻す」を押すと、やり直せます）`;
