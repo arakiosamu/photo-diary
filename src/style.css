@@ -279,9 +279,24 @@ textarea:focus, input:focus, select:focus { outline: 2px solid var(--accent); ou
 .mama-comment { margin: 12px 0; background: #fff8f4; border: 1px solid #f0d9cc; border-radius: var(--radius); }
 .mama-comment > summary { cursor: pointer; padding: 10px 14px; color: #8a4a2f; font-weight: 600; font-size: 0.95rem; list-style-position: inside; }
 .mama-comment-text { padding: 0 14px 12px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
+.mama-comment-count { font-weight: 400; font-size: 0.85rem; margin-left: 4px; }
+/* コメントの写真（折りたたみを開いた時に読む）。押すと大きく見る */
+.mama-comment-photos { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-items: start; padding: 0 14px 14px; }
+.mama-comment-photos[data-count='1'] { grid-template-columns: minmax(0, 1fr); max-width: 480px; }
+.mama-comment-photo { display: block; width: 100%; aspect-ratio: 4 / 3; padding: 0; border: 1px solid #f0d9cc; border-radius: 8px; overflow: hidden; background: #fbeee6; cursor: zoom-in; }
+.mama-comment-photo.loading { background: linear-gradient(90deg, #fbeee6, #fff4ee, #fbeee6); }
+.mama-comment-photo img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.mama-comment-photo:disabled { cursor: default; }
+.lightbox { padding: 0; border: none; background: transparent; max-width: 100vw; max-height: 100vh; width: 100vw; height: 100vh; margin: 0; }
+.lightbox::backdrop { background: rgba(0, 0, 0, 0.85); }
+.lightbox[open] { display: flex; align-items: center; justify-content: center; }
+.lightbox img { max-width: 96vw; max-height: 92vh; object-fit: contain; }
+.lightbox-close { position: fixed; top: calc(10px + env(safe-area-inset-top)); right: 12px; width: 44px; height: 44px; border-radius: 22px; border: none; background: rgba(255, 255, 255, 0.9); font-size: 1.4rem; cursor: pointer; }
+.comment-photo-field { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
+.comment-photo-field > label:first-child { width: 100%; }
 .entry-comment-mark { margin-left: 6px; font-size: 0.8rem; }
 .comment-admin { margin-top: 24px; }
 .comment-admin > summary { cursor: pointer; }
 .comment-admin textarea { width: 100%; box-sizing: border-box; font: inherit; }
-@media print { .mama-comment-slot { display: none; } }
+@media print { .mama-comment-slot, .lightbox { display: none; } }
 .css-text img.emoji, .excerpt-css img.emoji { width: 1em; height: 1em; vertical-align: -0.12em; }
