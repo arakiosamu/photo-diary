@@ -3,12 +3,13 @@ import type { DiaryEntryJson, PhotoMeta } from './types';
 import { readJpegSize } from './exif';
 import { graphemes, normalizeText } from './text';
 import { COMMENTS_DATE, commentsEntry, parseComments, type CommentMap } from './comments';
+import { EXTRA_KIND, parseSlotDate, photoMetas, planSlots, slotDate, SLOTS } from './photoSlots';
 
 /**
  * Google Apps Script のウェブアプリ（gas/Code.gs）を中継にして、Google ドライブに日記を保存・読み込みする。
  * ドライブの「写真日記」フォルダに、1日ごとに次の2ファイルを置く（中継が作る）:
  *   YYYY-MM-DD.json … 日付・文章・写真の情報
- *   YYYY-MM-DD.jpg  … 写真（縮小・向き補正済み）
+ *   YYYY-MM-DD.jpg  … 写真（縮小・向き補正済み）。2枚目〜4枚目は暦にない日付の置き場に置く（src/photoSlots.ts）
  *
  * 送り方: デプロイの URL に POST。CORS のプリフライトを避けるため Content-Type は text/plain、本文は JSON
  * （{token, action, ...}）。Apps Script は別のホストへリダイレクトして返すので、fetch にたどらせる。
@@ -65,6 +66,8 @@ export interface DayInfo {
   excerpt: string;
   /** その日に選んだ文章のフォント（中継 version 3 から。選んでいない日・古い中継ではない） */
   font?: string;
+  /** 写真の枚数（0〜4。中継の一覧の、写真の置き場の数から数える） */
+  photoCount?: number;
 }
 
 export interface DayPhoto {
@@ -72,6 +75,32 @@ export interface DayPhoto {
   bytes: Uint8Array;
   width: number;
   height: number;
+  /** ドライブの置き場（1〜4。src/photoSlots.ts） */
+  slot?: number;
+  /** PhotoMeta の元のファイル名など（そのまま残す） */
+  meta?: PhotoMeta;
+}
+
+/** その日の記録（文章の JSON と写真） */
+export interface DayData {
+  entry: DiaryEntryJson;
+  /** 1枚目（写真がなければ null）。photos[0] と同じ */
+  photo: DayPhoto | null;
+  /** 写真（並び順、0〜4枚） */
+  photos: DayPhoto[];
+}
+
+/** 保存する写真の1枚: ドライブにあるもの（slot つき）か、新しく選んだもの */
+export interface SavePhoto {
+  blob: Blob;
+  width: number;
+  height: number;
+  /** ドライブで今いる置き場（新しい写真は undefined） */
+  slot?: number;
+  originalName?: string;
+  originalOrientation?: number;
+  /** カレンダー用の小さな写真（1枚目になる時に送る） */
+  thumb?: Blob | null;
 }
 
 export class RelayError extends Error {
@@ -127,72 +156,137 @@ export class RelayClient {
   async listDays(): Promise<Map<Ymd, DayInfo>> {
     const r = await this.call<{ entries: { date: Ymd; hasPhoto: boolean; updatedAt: string; excerpt?: string; font?: string }[] }>('list');
     const days = new Map<Ymd, DayInfo>();
+    const extra = new Map<Ymd, number>();
     for (const e of r.entries ?? []) {
       // ママからのコメントの置き場（src/comments.ts）は日記ではない
       if (e.date === COMMENTS_DATE) continue;
+      // 2枚目〜4枚目の写真の置き場（src/photoSlots.ts）も日記ではない。枚数だけ数える
+      const slot = parseSlotDate(e.date);
+      if (slot) {
+        if (e.hasPhoto) extra.set(slot.date, (extra.get(slot.date) ?? 0) + 1);
+        continue;
+      }
       days.set(e.date, { date: e.date, hasPhoto: !!e.hasPhoto, updatedAt: e.updatedAt, excerpt: e.excerpt ?? '', ...(e.font ? { font: e.font } : {}) });
     }
+    for (const d of days.values()) d.photoCount = d.hasPhoto ? 1 + (extra.get(d.date) ?? 0) : 0;
     return days;
   }
 
-  /** その日の日記と写真。なければ null。 */
-  async getDay(date: Ymd): Promise<{ entry: DiaryEntryJson; photo: DayPhoto | null } | null> {
+  /** その日の日記と写真（2枚目からは置き場を順に読む）。なければ null。 */
+  async getDay(date: Ymd): Promise<DayData | null> {
+    const main = await this.getRaw(date);
+    if (!main) return null;
+    const entry = toEntry(date, main.rest);
+    const photos: DayPhoto[] = [];
+    for (const meta of photoMetas(entry)) {
+      // 置き場は1つずつ読む（同時に送る数を増やさない。書き出しは日ごとに3つまで並べて読む）
+      const b64 = meta.slot === 1 ? main.photo : (await this.getRaw(slotDate(date, meta.slot!)))?.photo;
+      if (typeof b64 !== 'string' || !b64) continue;
+      const bytes = base64ToBytes(b64);
+      // 大きさは JPEG から読む（前の版の JSON には photoMeta がない）
+      const size = readJpegSize(bytes) ?? { width: meta.width ?? 0, height: meta.height ?? 0 };
+      photos.push({ blob: new Blob([bytes as BlobPart], { type: 'image/jpeg' }), bytes, ...size, slot: meta.slot, meta });
+    }
+    // 前の版の JSON（photoMeta がないのに写真はある）
+    if (!photos.length && !entry.photoMeta && typeof main.photo === 'string' && main.photo) {
+      const bytes = base64ToBytes(main.photo);
+      const size = readJpegSize(bytes) ?? { width: 0, height: 0 };
+      photos.push({ blob: new Blob([bytes as BlobPart], { type: 'image/jpeg' }), bytes, ...size, slot: 1 });
+    }
+    return { entry, photo: photos[0] ?? null, photos };
+  }
+
+  private async getRaw(date: Ymd): Promise<{ rest: Record<string, unknown>; photo: string | null | undefined } | null> {
     const r = await this.call<{ entry: (Record<string, unknown> & { photo?: string | null }) | null }>('get', { date });
     if (!r.entry) return null;
     const { photo, ...rest } = r.entry;
-    const entry = toEntry(date, rest);
-    if (typeof photo !== 'string' || !photo) return { entry, photo: null };
-    const bytes = base64ToBytes(photo);
-    // 大きさは JPEG から読む（前の版の JSON には photoMeta がない）
-    const size = readJpegSize(bytes) ?? (entry.photoMeta ? { width: entry.photoMeta.width, height: entry.photoMeta.height } : { width: 0, height: 0 });
-    return { entry, photo: { blob: new Blob([bytes as BlobPart], { type: 'image/jpeg' }), bytes, ...size } };
+    return { rest, photo };
   }
 
   /**
-   * 1日分を保存する。写真は新しく選んだ時だけ送る（送らなければドライブの写真はそのまま）。
-   * removePhoto なら写真を消す。
+   * 1日分を保存する。
+   * photos を渡すと、その日の写真をこの並び（0〜4枚）にする。ドライブにある写真（slot つき）は、置き場が変わる時だけ送り直す。
+   * photos を渡さない時は、前からの形: 写真は newPhoto を選んだ時だけ送り（1枚にする）、removePhoto なら写真を消す。
+   * どちらでもなければ、ドライブの写真はそのまま。
+   * 送る順: 2枚目からの置き場 → その日の JSON（と1枚目）→ 使わなくなった置き場を消す。途中で失敗しても、前の JSON が指す写真は残る。
    */
   async saveDay(args: {
     date: Ymd;
     text: string;
     previous?: DiaryEntryJson | null;
+    photos?: SavePhoto[];
     newPhoto?: { blob: Blob; width: number; height: number; originalName?: string; originalOrientation?: number; thumb?: Blob | null } | null;
     removePhoto?: boolean;
     /** その日の文章のフォント（null・undefined なら項目を入れない＝本の設定に合わせる） */
     font?: string | null;
+    /** 置き場を、前の JSON にかかわらず全部見直す（ZIP から戻す時。前にあった2枚目からを消す） */
+    clearSlots?: boolean;
+    /** 1枚目が変わった時に、カレンダー用の小さな写真を作る（thumb がない写真のため） */
+    makeThumb?: (blob: Blob) => Promise<Blob | null>;
   }): Promise<{ info: DayInfo; entry: DiaryEntryJson }> {
     const { date } = args;
-    let photoMeta: PhotoMeta | null = args.previous?.photoMeta ?? null;
+    const prevMetas = photoMetas(args.previous);
+    let list: SavePhoto[] | null = null;
+    if (args.photos) list = args.photos.slice(0, SLOTS.length);
+    else if (args.newPhoto) list = [{ ...args.newPhoto }];
+    else if (args.removePhoto) list = [];
+
+    let metas: PhotoMeta[] = prevMetas;
     const payload: Record<string, unknown> = { date };
-    if (args.newPhoto) {
-      payload.photo = await blobToBase64(args.newPhoto.blob);
-      if (args.newPhoto.thumb) payload.thumb = await blobToBase64(args.newPhoto.thumb);
-      photoMeta = {
-        name: `${date}.jpg`,
-        width: args.newPhoto.width,
-        height: args.newPhoto.height,
-        originalName: args.newPhoto.originalName,
-        originalOrientation: args.newPhoto.originalOrientation,
-      };
-    } else if (args.removePhoto) {
-      payload.photo = null;
-      photoMeta = null;
+    let remove: number[] = [];
+    if (list) {
+      const old = args.clearSlots ? [...SLOTS] : prevMetas.map((m) => m.slot!);
+      if (!old.includes(1) && (args.previous?.photoMeta || args.clearSlots)) old.push(1);
+      const plan = planSlots(list.map((p) => p.slot), old);
+      metas = list.map((p, i) => {
+        const prev = p.slot !== undefined ? prevMetas.find((m) => m.slot === p.slot) : undefined;
+        const meta: PhotoMeta = {
+          name: `${slotDate(date, plan.slots[i])}.jpg`,
+          width: p.width,
+          height: p.height,
+          originalName: p.originalName ?? prev?.originalName,
+          originalOrientation: p.originalOrientation ?? prev?.originalOrientation,
+        };
+        if (meta.originalName === undefined) delete meta.originalName;
+        if (meta.originalOrientation === undefined) delete meta.originalOrientation;
+        return list!.length > 1 ? { ...meta, slot: plan.slots[i] } : meta;
+      });
+      for (const i of plan.upload) {
+        const slot = plan.slots[i];
+        const p = list[i];
+        if (slot === 1) {
+          payload.photo = await blobToBase64(p.blob);
+          const thumb = p.thumb ?? (args.makeThumb ? await args.makeThumb(p.blob) : null);
+          if (thumb) payload.thumb = await blobToBase64(thumb);
+        } else {
+          await this.call('save', {
+            date: slotDate(date, slot),
+            entry: { app: 'photo-diary', kind: EXTRA_KIND, version: 1, of: date, slot, text: '' },
+            photo: await blobToBase64(p.blob),
+          });
+        }
+      }
+      if (!list.length) payload.photo = null;
+      remove = plan.remove.filter((s) => s !== 1);
     }
     const entry: Omit<DiaryEntryJson, 'updatedAt'> = {
       app: 'photo-diary',
       version: 1,
       date,
       text: args.text,
-      photoMeta,
+      photoMeta: metas[0] ? (({ slot: _s, ...m }) => m)(metas[0]) : null,
+      ...(metas.length > 1 ? { photos: metas } : {}),
       ...(args.font ? { font: args.font } : {}),
       createdAt: args.previous?.createdAt || new Date().toISOString(),
     };
     payload.entry = entry;
     const r = await this.call<{ entry: Record<string, unknown> }>('save', payload);
+    // 使わなくなった置き場（2枚目から）をゴミ箱へ
+    for (const slot of remove) await this.call('delete', { date: slotDate(date, slot) });
     const saved = toEntry(date, r.entry);
     return {
       entry: saved,
-      info: { date, hasPhoto: !!photoMeta, updatedAt: saved.updatedAt, excerpt: excerptOf(args.text), ...(args.font ? { font: args.font } : {}) },
+      info: { date, hasPhoto: metas.length > 0, photoCount: metas.length, updatedAt: saved.updatedAt, excerpt: excerptOf(args.text), ...(args.font ? { font: args.font } : {}) },
     };
   }
 
@@ -227,9 +321,13 @@ export class RelayClient {
     await this.call('save', { date: COMMENTS_DATE, entry: commentsEntry(map) });
   }
 
-  /** その日の日記をゴミ箱に移す（中継が JSON と写真をゴミ箱へ）。 */
-  async deleteDay(date: Ymd): Promise<void> {
+  /**
+   * その日の日記をゴミ箱に移す（中継が JSON と写真をゴミ箱へ）。2枚目からの置き場も消す
+   * （extraSlots: 使っている置き場。わからなければ 2〜4 を全部）。
+   */
+  async deleteDay(date: Ymd, extraSlots: number[] = [2, 3, 4]): Promise<void> {
     await this.call('delete', { date });
+    for (const slot of extraSlots) if (slot !== 1) await this.call('delete', { date: slotDate(date, slot) });
   }
 }
 
@@ -240,12 +338,14 @@ export class RelayClient {
  */
 function toEntry(date: Ymd, raw: Record<string, unknown>): DiaryEntryJson {
   const meta = raw.photoMeta && typeof raw.photoMeta === 'object' ? (raw.photoMeta as PhotoMeta) : null;
+  const photos = Array.isArray(raw.photos) ? (raw.photos as unknown[]).filter((p): p is PhotoMeta => !!p && typeof p === 'object') : [];
   return {
     app: 'photo-diary',
     version: 1,
     date,
     text: typeof raw.text === 'string' ? raw.text : '',
     photoMeta: meta,
+    ...(photos.length > 1 ? { photos } : {}),
     ...(typeof raw.font === 'string' && raw.font ? { font: raw.font } : {}),
     createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : '',
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',

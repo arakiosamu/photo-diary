@@ -2,7 +2,7 @@ import { PDFDict, PDFDocument, PDFFont, PDFName, PDFPage, degrees, rgb, type RGB
 import fontkit from '@pdf-lib/fontkit';
 import { loadSubsetter } from './subset';
 import { sizeAdjust, trackingOf } from './fontSizes';
-import { CONTENT_W, DIARY, TARGET_DPI, effectiveDpi, FONT_ASCENT, FONT_DESCENT, PAGE_H, PAGE_W, SAFE_MM, TRIM_BOX, contentLeft, fitPhoto, maxTextLines, mm, trimTopLeftToPdf } from './layout';
+import { CONTENT_W, DIARY, TARGET_DPI, FONT_ASCENT, FONT_DESCENT, PAGE_H, PAGE_W, SAFE_MM, TRIM_BOX, contentLeft, maxTextLines, mm, photoDpis, photoRects, trimTopLeftToPdf } from './layout';
 import { formatJa, formatJaShort } from './dates';
 import { planPages, type Binding, type PagePlan } from './pagination';
 import { graphemes, normalizeText } from './text';
@@ -13,7 +13,7 @@ import { openBodyOutline } from './bodyFont';
 import { sanitizeForFont } from './text';
 export { sanitizeForFont };
 import { wrapText } from './wrap';
-import type { PrintEntry } from './types';
+import { printPhotos, type PrintEntry } from './types';
 import type { CoverArt, Frame } from './coverDesign';
 import { bodyTextFace, GlyphCache, embeddableKind, embeddedMixedFace, fixCffFonts, fallbackFit, mixedFace, pdfFontFace, type OutlineFont, type TextFace } from './textface';
 import { openOutlineFont } from './hbfont';
@@ -240,10 +240,7 @@ async function prepare(opts: BuildOptions, mode: 'check' | 'build') {
 /** 日記1ページで描くものの面積（pt²）。印刷面積率の見積もり（docs/print-spec.md）。 */
 function diaryArea(bf: TextFace, tf: TextFace, font: PDFFont, entry: PrintEntry, t: TextLayout, bodyPage: number, folio: boolean): number {
   let area = bf.width(formatJa(entry.date), DIARY.dateSize) * DIARY.dateSize * (FONT_ASCENT + FONT_DESCENT);
-  if (entry.photo) {
-    const { width, height } = fitPhoto(entry.photo.width, entry.photo.height);
-    area += width * height;
-  }
+  for (const r of photoRects(printPhotos(entry))) area += mm(r.width) * mm(r.height);
   const shown = t.lines.slice(0, t.maxLines);
   if (shown.length) {
     const wMax = Math.max(...shown.map((l) => tf.width(l, t.size)));
@@ -260,14 +257,20 @@ function diaryArea(bf: TextFace, tf: TextFace, font: PDFFont, entry: PrintEntry,
 export interface BookCheck {
   plan: PagePlan;
   /** 1日ごとの折り返し（本文ページのプレビューにも使う） */
+  /** dpi は、その日の写真のうちいちばん低いもの（写真がなければ null） */
   days: { date: string; text: string; lines: string[]; maxLines: number; bodyPage: number; dpi: number | null }[];
   overflow: BookReport['overflow'];
   /** 印刷できない字（PDF では「〓」になるか、省かれる） */
   unprintable: { date: string; chars: string[] }[];
-  /** 写真枠で 300dpi に届かない写真 */
+  /** 写真枠（2枚以上の日は並べた大きさ）で 300dpi に届かない写真（日ごとに、いちばん低いもの） */
   lowDpi: { date: string; dpi: number }[];
   areaRatio: number;
+  /** PDF の大きさの見積もり（バイト。写真の JPEG の合計＋1ページ 60KB。明るさ補正をすると少し変わる） */
+  estimatedBytes: number;
 }
+
+/** 製本直送.com に入稿できる PDF の大きさの上限（1ファイル 1GB。docs/print-spec.md） */
+export const MAX_PDF_BYTES = 1024 ** 3;
 
 /**
  * 書き出し前のチェック。PDF と同じフォントで折り返しを測り、写真は大きさだけを見る（埋め込まない）。
@@ -296,14 +299,16 @@ export async function checkBook(opts: BuildOptions): Promise<BookCheck> {
       for (const ch of g) if (ch.codePointAt(0)! >= 0x20 && !hasGlyph(ch.codePointAt(0)!) && !/[\uFE00-\uFE0F\u200D]/u.test(ch)) bad.add(ch);
     }
     if (bad.size) unprintable.push({ date: entry.date, chars: [...bad] });
-    const dpi = entry.photo ? effectiveDpi(entry.photo.width, entry.photo.height) : null;
+    const dpis = photoDpis(printPhotos(entry));
+    const dpi = dpis.length ? Math.min(...dpis) : null;
     if (dpi !== null && dpi < TARGET_DPI) lowDpi.push({ date: entry.date, dpi: Math.round(dpi) });
     days.push({ date: entry.date, text: texts[idx], lines: t.lines, maxLines: t.maxLines, bodyPage, dpi });
     areas.push(diaryArea(bf, textFace(entry), font, entry, t, bodyPage, opts.folio) / trimArea);
   });
   for (let i = 0; i < plan.blankPages; i++) areas.push(0);
   if (opts.covers) areas.push(opts.coverArt?.back ? 1 : 0);
-  return { plan, days, overflow, unprintable, lowDpi, areaRatio: areas.reduce((a, b) => a + b, 0) / Math.max(1, areas.length) };
+  const estimatedBytes = entries.reduce((n, e) => n + printPhotos(e).reduce((m, p) => m + p.jpeg.length, 0), 0) + plan.totalPages * 60 * 1024;
+  return { plan, days, overflow, unprintable, lowDpi, areaRatio: areas.reduce((a, b) => a + b, 0) / Math.max(1, areas.length), estimatedBytes };
 }
 
 /** 素材なしの表紙の文字の面積（pt²） */
@@ -364,14 +369,15 @@ export async function buildDiaryPdf(opts: BuildOptions): Promise<BuildResult> {
     const date = trimTopLeftToPdf(left, DIARY.dateBaseline);
     bf.draw(page, dateText, { x: date.x, y: date.y, size: DIARY.dateSize, color: INK });
 
-    if (entry.photo) {
-      const bytes = opts.transformPhoto ? await opts.transformPhoto(entry.photo.jpeg) : entry.photo.jpeg;
-      const img = await doc.embedJpg(bytes);
-      const { width, height } = fitPhoto(img.width, img.height);
+    // 写真（1〜4枚）: 写真枠の中に並べる（src/photoLayout.ts。1枚なら枠に収めて真ん中）
+    const photos = printPhotos(entry);
+    if (photos.length) {
+      const imgs: Awaited<ReturnType<typeof doc.embedJpg>>[] = [];
+      for (const p of photos) imgs.push(await doc.embedJpg(opts.transformPhoto ? await opts.transformPhoto(p.jpeg) : p.jpeg));
       const box = trimTopLeftToPdf(left, DIARY.photo.y);
-      const x = box.x + (mm(DIARY.photo.w) - width) / 2;
-      const y = box.y - mm(DIARY.photo.h) + (mm(DIARY.photo.h) - height) / 2;
-      page.drawImage(img, { x, y, width, height });
+      photoRects(imgs.map((img) => ({ width: img.width, height: img.height }))).forEach((r, i) => {
+        page.drawImage(imgs[i], { x: box.x + mm(r.x), y: box.y - mm(r.y + r.height), width: mm(r.width), height: mm(r.height) });
+      });
     }
 
     const tf = textFace(entry);

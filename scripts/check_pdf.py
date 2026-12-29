@@ -5,6 +5,7 @@
 必要なもの: poppler-utils（pdfinfo, pdffonts, pdfimages, pdftotext）, pypdf
 """
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -372,6 +373,17 @@ def check_no_transparency(reader: PdfReader) -> None:
     notes.append("透明効果: なし、暗号化: なし")
 
 
+MAX_FILE_BYTES = 1024 ** 3  # 製本直送.com: PDF は1ファイル 1GB まで（docs/print-spec.md）
+
+
+def check_file_size(path: str) -> None:
+    size = os.path.getsize(path)
+    if size > MAX_FILE_BYTES:
+        fail(f"ファイルの大きさ {size / 1024 ** 2:.0f}MB が入稿の上限 1GB を超えている（期間を分けて、何冊かにする）")
+    else:
+        notes.append(f"ファイルの大きさ: {size / 1024 ** 2:.1f}MB（上限 1GB）")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("pdf")
@@ -385,6 +397,7 @@ def main() -> int:
     if pages != len(reader.pages):
         fail("pdfinfo と pypdf でページ数が違う")
 
+    check_file_size(args.pdf)
     check_boxes(reader)
     check_page_count(pages, args.binding, args.covers)
     check_fonts(args.pdf, reader)

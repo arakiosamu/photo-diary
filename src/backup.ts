@@ -7,7 +7,8 @@ import { commentsEntry, parseComments, type CommentMap } from './comments';
  * バックアップの ZIP の形:
  *   photo-diary-backup/manifest.json   … アプリ名・作った日時・日数
  *   photo-diary-backup/YYYY-MM-DD.json … ドライブの JSON と同じ（日付・文章・写真の情報）
- *   photo-diary-backup/YYYY-MM-DD.jpg  … 写真（ドライブにあるものそのまま）
+ *   photo-diary-backup/YYYY-MM-DD.jpg  … 写真（ドライブにあるものそのまま）。2枚以上の日は、1枚目がこれ
+ *   photo-diary-backup/YYYY-MM-DD_2.jpg … 2枚目（_3・_4 も同じ）。並び順どおりの番号（ドライブの置き場の番号ではない）
  *   photo-diary-backup/comments.json   … ママからのコメント（ドライブの 0000-00-00.json と同じ形。コメントがある時だけ）
  */
 export const BACKUP_DIR = 'photo-diary-backup';
@@ -15,7 +16,15 @@ export const BACKUP_DIR = 'photo-diary-backup';
 export interface BackupDay {
   date: Ymd;
   entry: DiaryEntryJson;
+  /** 1枚目（前からの形。photos があればそちらを使う） */
   photo: Uint8Array | null;
+  /** 写真（並び順、0〜4枚） */
+  photos?: Uint8Array[];
+}
+
+/** ZIP の中の写真のファイル名（i は並び順。0 が1枚目） */
+export function backupPhotoName(date: Ymd, i: number): string {
+  return i === 0 ? `${date}.jpg` : `${date}_${i + 1}.jpg`;
 }
 
 export const COMMENTS_FILE = 'comments.json';
@@ -33,7 +42,8 @@ export function makeBackupParts(days: BackupDay[], now = new Date(), comments: C
     const updated = d.entry.updatedAt ? new Date(d.entry.updatedAt) : now;
     const date = Number.isNaN(updated.getTime()) ? now : updated;
     files.push({ name: `${BACKUP_DIR}/${d.date}.json`, data: enc.encode(JSON.stringify(d.entry, null, 2)), date });
-    if (d.photo) files.push({ name: `${BACKUP_DIR}/${d.date}.jpg`, data: d.photo, date });
+    const photos = d.photos ?? (d.photo ? [d.photo] : []);
+    photos.forEach((p, i) => files.push({ name: `${BACKUP_DIR}/${backupPhotoName(d.date, i)}`, data: p, date }));
   }
   if (comments.size) files.push({ name: `${BACKUP_DIR}/${COMMENTS_FILE}`, data: enc.encode(JSON.stringify(commentsEntry(comments), null, 2)), date: now });
   return makeZipParts(files);
@@ -44,8 +54,10 @@ export interface RestoreDay {
   text: string;
   createdAt?: string;
   font?: string;
-  /** 写真を取り出す（なければ null） */
+  /** 1枚目の写真を取り出す（なければ null） */
   photo: (() => Promise<Uint8Array>) | null;
+  /** 写真を並び順に取り出す（0〜4枚。前の版の ZIP は1枚まで） */
+  photos: (() => Promise<Uint8Array>)[];
 }
 
 /** バックアップの ZIP を読む。フォルダ名が違っても（解凍して作り直した ZIP でも）、YYYY-MM-DD.json を拾う。 */
@@ -68,12 +80,20 @@ export async function readBackupAll(bytes: Uint8Array): Promise<{ days: RestoreD
       throw new Error(`${base} を読めませんでした。`);
     }
     const jpg = byName.get(`${m[1]}.jpg`);
+    const photos: (() => Promise<Uint8Array>)[] = [];
+    // 1枚目がない時は、2枚目からも読まない（並びが崩れているため）
+    for (let i = 0; jpg && i < 4; i++) {
+      const f = byName.get(backupPhotoName(m[1], i));
+      if (!f) break;
+      photos.push(() => f.read());
+    }
     days.push({
       date: m[1],
       text: typeof raw.text === 'string' ? raw.text : '',
       createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : undefined,
       font: typeof raw.font === 'string' && raw.font ? raw.font : undefined,
       photo: jpg ? () => jpg.read() : null,
+      photos,
     });
   }
   let comments: CommentMap = new Map();

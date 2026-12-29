@@ -4,6 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 PY=${PYTHON:-python3}
 npx tsx scripts/make-sample-pdf.ts
+# 1日に写真を1〜4枚並べた見本と、並べ方の候補の見本（artifacts/photo-layouts.svg）
+npx tsx scripts/make-photos-sample.ts
 status=0
 for f in artifacts/sample-30days.pdf artifacts/sample-set*.pdf artifacts/cover-*.pdf artifacts/font-*.pdf; do
   $PY scripts/check_pdf.py "$f" --binding perfect --covers || status=1
@@ -11,6 +13,7 @@ done
 $PY scripts/check_pdf.py artifacts/sample-saddle.pdf --binding saddle || status=1
 $PY scripts/check_pdf.py artifacts/sample-overflow.pdf --binding saddle || status=1
 $PY scripts/check_pdf.py artifacts/sample-dayfont.pdf --binding saddle || status=1
+$PY scripts/check_pdf.py artifacts/sample-photos.pdf --binding saddle || status=1
 # 明朝体の見本（ヒラギノ明朝は、この Mac にある時だけ作る。artifacts/ はコミットしない）
 for f in artifacts/sample-mincho-*.pdf; do
   $PY scripts/check_pdf.py "$f" --binding saddle --covers || status=1
