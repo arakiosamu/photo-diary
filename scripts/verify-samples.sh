@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 PY=${PYTHON:-python3}
+mkdir -p artifacts
 npx tsx scripts/make-sample-pdf.ts | tee artifacts/.make-sample.log
 # 1日に写真を1〜4枚並べた見本と、並べ方の候補の見本（artifacts/photo-layouts.svg）
 npx tsx scripts/make-photos-sample.ts
