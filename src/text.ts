@@ -1,5 +1,9 @@
-/** 文章の上限（書記素＝見た目の1文字で数える）。 */
-export const MAX_GRAPHEMES = 200;
+/**
+ * 文章の上限（書記素＝見た目の1文字で数える）。
+ * いちばん小さい字（8.5pt）で、改行なしの文章がどの本文フォントでも枠に入る字数を10字単位に切り下げたもの
+ * （npx tsx scripts/measure-max-chars.ts。いちばん少ない油性マジックで403字）。
+ */
+export const MAX_GRAPHEMES = 400;
 
 const segmenter: Intl.Segmenter | null =
   typeof Intl !== 'undefined' && 'Segmenter' in Intl

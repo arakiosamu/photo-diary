@@ -4,12 +4,12 @@ import { fontPicker, type FontChoice } from './fontPicker';
 import { sizeAdjust, trackingOf } from './fontSizes';
 import { addDays, formatJa, formatJaShort, isYmd, monthBounds, parseYmd, today, type Ymd } from './dates';
 import {
-  FOLDER_NAME, RELAY_VERSION, THUMBS_VERSION, TEXTS_VERSION, cardExcerpt, excerptMaybeCut, RelayClient, RelayError, checkRelayUrl, clearRelaySettings, loadRelaySettings, saveRelaySettings,
+  FOLDER_NAME, RELAY_VERSION, THUMBS_VERSION, TEXTS_VERSION, cardExcerpt, cardFullText, excerptMaybeCut, RelayClient, RelayError, checkRelayUrl, clearRelaySettings, loadRelaySettings, saveRelaySettings,
   type DayInfo, type DayData, type SavePhoto,
 } from './relay';
 import { MAX_GRAPHEMES, graphemeCount, graphemes, normalizeText } from './text';
 import { processPhoto, brightenJpeg, makeThumb, type ProcessedPhoto } from './image';
-import { DIARY, MARGIN, CONTENT_W, TRIM_W_MM, TRIM_H_MM, contentLeft, maxTextLines, mm, photoDpis, TARGET_DPI } from './layout';
+import { DIARY, MARGIN, CONTENT_W, TRIM_W_MM, TRIM_H_MM, FONT_ASCENT, FONT_DESCENT, MIN_TEXT_SIZE, contentLeft, mm, photoDpis, TARGET_DPI } from './layout';
 import { MAX_PHOTOS } from './photoLayout';
 import { photoMetas } from './photoSlots';
 import { photoLayoutView } from './photoView';
@@ -367,7 +367,7 @@ export class App {
         { class: first ? 'hero' : 'page' },
         first ? h('img', { class: 'hero-art', src: heroUrl, alt: '' }) : null,
         first ? h('h1', {}, '写真日記') : null,
-        first ? h('p', {}, '毎日、写真1枚と200字までの文章を記録します。') : null,
+        first ? h('p', {}, `毎日、写真1〜4枚と${MAX_GRAPHEMES}字までの文章を記録します。`) : null,
         h('p', { class: 'small' }, `記録は Google ドライブの「${FOLDER_NAME}」フォルダに保存されます。ドライブへは、自分でデプロイした Google Apps Script の中継を通して保存します（README の手順）。URL と合言葉はこの端末にだけ保存します。`),
         form,
         cur ? h('p', {}, h('a', { class: 'btn', href: '#/backup' }, 'バックアップ（ZIP）と復元')) : null,
@@ -519,8 +519,8 @@ export class App {
       } catch { /* サムネイルがなくても使える */ }
     })();
     const bookFontId = loadBodyFontChoice();
-    /** 日付ごとの、カードの文章を差し替える関数（続きを読んだら描き直す） */
-    const setCardText = new Map<Ymd, (raw: string) => void>();
+    /** 日付ごとの、カードの文章を差し替える関数（全文を読んだら描き直す） */
+    const setCardText = new Map<Ymd, (raw: string, cut?: boolean) => void>();
     /** カードの、ママからのコメントがあることの印の欄 */
     const setMark = new Map<Ymd, HTMLElement>();
     const list = h(
@@ -530,7 +530,8 @@ export class App {
         const text = h('span', { class: 'entry-text' });
         const set = this.cardText(text, this.dayFontOf(d.date) ?? bookFontId);
         setCardText.set(d.date, set);
-        set(this.knownText(d));
+        const known = this.knownText(d);
+        set(known, known === d.excerpt && excerptMaybeCut(d.excerpt));
         const mark = h('span', { class: 'entry-mark' });
         setMark.set(d.date, mark);
         return h('li', {}, h('a', { href: `#/day/${d.date}` }, h('span', { class: 'entry-date' }, formatJa(d.date), mark), text));
@@ -545,7 +546,7 @@ export class App {
     };
     showMarks();
     this.onCommentsChanged = showMarks;
-    // 前の版の中継で保存した日は、説明欄の先頭が40字で切れている。表示中の月の分だけ、文章の全体を読んで補う
+    // カードには全文を出す。説明欄の先頭（101字。前の版の中継で保存した日は40字）で切れている日は、表示中の月の分だけ全文を読んで補う
     void this.fillCutTexts(monthEntries, setCardText);
     const shift = (n: number) => {
       const dt = new Date(y, m + n, 1);
@@ -589,8 +590,8 @@ export class App {
     return d.excerpt;
   }
 
-  /** 説明欄の先頭が40字で切れていそうな日（前の版の中継で保存した日）の文章の全体を読み、カードを描き直す */
-  private async fillCutTexts(days: DayInfo[], setCardText: Map<Ymd, (raw: string) => void>) {
+  /** 説明欄の先頭で切れていそうな日（100字を超える日と、前の版の中継で保存した40字の日）の全文を読み、カードを描き直す */
+  private async fillCutTexts(days: DayInfo[], setCardText: Map<Ymd, (raw: string, cut?: boolean) => void>) {
     const relay = this.relay;
     if (!relay) return;
     const cut = days.filter((d) => this.knownText(d) === d.excerpt && excerptMaybeCut(d.excerpt)).map((d) => d.date);
@@ -617,17 +618,19 @@ export class App {
   }
 
   /**
-   * カードの文章の欄。返す関数に文章を渡すと、100字まで（超える分は「…」）を、その日のフォントの、
-   * PDF と同じ字形で描く。改行はそのまま、カードの幅で折り返す（幅が変わったら描き直す）。
+   * カードの文章の欄。返す関数に文章を渡すと、全文を、その日のフォントの PDF と同じ字形で描く（字は小さくしない）。
+   * 改行はそのまま、カードの幅で折り返す（幅が変わったら描き直す）。
+   * cut なら（説明欄の先頭しかなく、全文をまだ読んでいない）、100字まで（超える分は「…」）を見せる。
    */
-  private cardText(el: HTMLElement, fontId: string): (raw: string) => void {
+  private cardText(el: HTMLElement, fontId: string): (raw: string, cut?: boolean) => void {
+    const shown = (raw: string, cut?: boolean) => (cut ? cardExcerpt(raw) : cardFullText(raw));
     const sys = BODY_FONTS.find((f) => f.id === fontId && f.system);
     if (sys) {
       // OS のフォント（ヒラギノ明朝）は字形のデータを使わず、CSS の文字で描く
       el.classList.add('excerpt-css');
       el.style.fontSize = `${sizeAdjust(fontId)}em`;
       void this.systemCssFamily(sys).then((fam) => { el.style.fontFamily = `'${fam}', serif`; }).catch(() => { /* そのまま */ });
-      return (raw: string) => { const t = cardExcerpt(raw); if (t) el.replaceChildren(...withEmojiImages(t)); else el.textContent = '（文章なし）'; };
+      return (raw: string, cut?: boolean) => { const t = shown(raw, cut); if (t) el.replaceChildren(...withEmojiImages(t)); else el.textContent = '（文章なし）'; };
     }
     let current = '';
     let drawnFor = -1;
@@ -652,8 +655,8 @@ export class App {
       draw();
       if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => requestAnimationFrame(() => draw?.())).observe(el);
     }).catch(() => { /* 字形を読めなければ、ふつうの文字のまま */ });
-    return (raw: string) => {
-      current = cardExcerpt(raw);
+    return (raw: string, cut?: boolean) => {
+      current = shown(raw, cut);
       el.textContent = current || '（文章なし）';
       drawnFor = -1;
       draw?.();
@@ -744,9 +747,12 @@ export class App {
 
   /**
    * 文章を、その日のフォントの字形（漢字などは Noto Sans JP で補う。PDF と同じ字形）で、SVG にして el に入れる。
-   * 字の大きさは el の文字の大きさ（入力欄と同じ）。折り返しは el の幅に合わせる（印刷の改行とは違う。文中の改行はそのまま）。
+   * page なら（記録の画面のプレビュー）、PDF の文章の枠と同じ組み方で描く: 字の大きさ（11〜8.5pt）・行送り・折り返しが PDF と同じで、
+   * 枠の幅（118mm）を el の幅に合わせて縮める（入力欄の字より大きくはしない）。
+   * page でなければ（書き出し画面の見本）、字の大きさは el の文字の大きさ（入力欄と同じ）で、el の幅で折り返す。
+   * どちらも、PDF と同じ組み方での行数と字の大きさを返す（あふれの確かめと「文字の大きさ」の一言に使う）。
    */
-  private async drawDayText(el: HTMLElement, text: string, fontId: string): Promise<{ lines: number; maxLines: number } | null> {
+  private async drawDayText(el: HTMLElement, text: string, fontId: string, opts: { page?: boolean } = {}): Promise<{ lines: number; maxLines: number; size: number } | null> {
     const ticket = (this.drawTicket.get(el) ?? 0) + 1;
     this.drawTicket.set(el, ticket);
     const sys = BODY_FONTS.find((f) => f.id === fontId && f.system);
@@ -754,12 +760,33 @@ export class App {
     const [{ linesSvg, wrapLikePdf }, { wrapText }] = await Promise.all([import('./svgText'), import('./wrap')]);
     // 読み込みを待つ間に、新しい文章で描き直しが始まっていたら、古い方は描かない
     if (this.drawTicket.get(el) !== ticket) return null;
+    const pdf = wrapLikePdf(text, face);
+    const result = { lines: pdf.lines.length, maxLines: pdf.maxLines, size: pdf.size };
+    el.classList.toggle('page-text', !!opts.page);
+    el.dataset.size = String(pdf.size);
+    if (opts.page) {
+      this.wrapRedraw.delete(el);
+      const lines = pdf.lines.length ? pdf.lines : [''];
+      if (cssFamily) {
+        // OS のフォント（ヒラギノ明朝）は CSS の文字で描く。行は PDF と同じ所で切り、大きさは枠の幅（118mm）に対する割合で決める
+        const k = sizeAdjust(fontId);
+        el.replaceChildren(h('div', {
+          class: 'css-text css-page',
+          style: `font-family: '${cssFamily}', serif; --fs: ${(pdf.size * k / mm(CONTENT_W)).toFixed(5)}; --lh: ${(pdf.lineGap / (pdf.size * k)).toFixed(4)}`,
+          'aria-label': text,
+        }, ...lines.map((l) => h('div', { class: 'css-line' }, ...(l ? withEmojiImages(l) : ['\u200b'])))));
+        return result;
+      }
+      // 1行目の字面の上端から最終行の字面の下端まで（PDF と同じ）
+      const height = pdf.size * (FONT_ASCENT + FONT_DESCENT) + (lines.length - 1) * pdf.lineGap;
+      el.innerHTML = linesSvg(lines, face, { width: mm(CONTENT_W), height, size: pdf.size, lineGap: pdf.lineGap, label: text });
+      return result;
+    }
     if (cssFamily) {
       // OS のフォント（ヒラギノ明朝）は CSS の文字で描く（折り返しは画面の幅で。行数の確かめは同じ幅の字で数える）
       this.wrapRedraw.delete(el);
       el.replaceChildren(h('div', { class: 'css-text', style: `font-family: '${cssFamily}', serif; font-size: ${sizeAdjust(fontId)}em` }, ...withEmojiImages(normalizeText(text))));
-      const pdf = wrapLikePdf(text, face);
-      return { lines: pdf.lines.length, maxLines: pdf.maxLines };
+      return result;
     }
     const body = face.sanitize(normalizeText(text));
     const draw = () => {
@@ -776,9 +803,7 @@ export class App {
     };
     draw();
     this.wrapObserver?.observe(el);
-    // あふれの確かめ用に、PDF と同じ折り返しでの行数を返す（画面の折り返しとは別）
-    const pdf = wrapLikePdf(text, face);
-    return { lines: pdf.lines.length, maxLines: pdf.maxLines };
+    return result;
   }
 
   private async renderDay(date: Ymd) {
@@ -948,19 +973,21 @@ export class App {
       value: entry?.font && BODY_FONTS.some((f) => f.id === entry!.font) ? entry.font : '',
     });
 
-    const textarea = h('textarea', { id: 'diary-text', rows: 7, placeholder: '今日のこと（200字まで）', 'aria-describedby': 'counter text-warn' }) as HTMLTextAreaElement;
+    const textarea = h('textarea', { id: 'diary-text', rows: 7, placeholder: `今日のこと（${MAX_GRAPHEMES}字まで）`, 'aria-describedby': 'counter text-warn' }) as HTMLTextAreaElement;
     textarea.value = entry?.text ?? '';
     // 入力欄は Noto Sans JP のまま。選んだフォントでの見え方は、下のプレビュー（PDF と同じ描き方）で見せる
     textarea.style.fontFamily = `${notoFamily()}, system-ui, sans-serif`;
     const textPreview = h('div', { class: 'text-preview', 'aria-live': 'off' });
-    /** プレビューで測った行数（フォントを読む前は null。読む前は目安で知らせる） */
-    let exact: { lines: number; maxLines: number } | null = null;
+    /** 文字を小さくした日だけ出す一言（「文字の大きさ 9.5pt」） */
+    const sizeNote = h('p', { class: 'size-note', 'aria-live': 'polite' });
+    /** プレビューで測った行数と字の大きさ（フォントを読む前は null。読む前は目安で知らせる） */
+    let exact: { lines: number; maxLines: number; size: number } | null = null;
     let previewSeq = 0;
     const applyFont = async () => {
       const id = fontSel.value || bookFont.id;
       const seq = ++previewSeq;
       try {
-        const r = await this.drawDayText(textPreview, normalizeText(textarea.value), id);
+        const r = await this.drawDayText(textPreview, normalizeText(textarea.value), id, { page: true });
         if (seq !== previewSeq || !r) return;
         exact = r;
         updateSave();
@@ -1019,7 +1046,9 @@ export class App {
       const bad = findUnprintable(text);
       if (bad.length) warns.push(`印刷できない字があります: ${bad.join(' ')}（PDF では「〓」になるか、省かれます）`);
       const est = exact ? { ...exact, overflow: exact.lines > exact.maxLines } : estimateLines(text);
-      if (est.overflow) warns.push(`PDF では${exact ? '' : '約'}${est.lines}行になり、${est.maxLines}行を超えた分は印刷されません。改行を減らしてください。`);
+      if (est.overflow) warns.push(`文字を${MIN_TEXT_SIZE}ptまで小さくしても、PDF では${exact ? '' : '約'}${est.lines}行になり、${est.maxLines}行を超えた分は印刷されません。改行を減らしてください。`);
+      // 文字を小さくした日だけ、プレビューの下に大きさを出す（11pt の日は出さない）。プレビューを描き直すまでは前の値のまま（目安とのちらつきを避ける）
+      if (exact || !text.trim()) sizeNote.textContent = text.trim() && exact && exact.size < DIARY.textSize ? `文字の大きさ ${exact.size}pt` : '';
       textWarn.replaceChildren(...warns.flatMap((w, i) => (i ? [h('br'), w] : [w])));
       const saved = this.state.days.has(date);
       saveBtn.disabled = left < 0 || (!dirty() && saved);
@@ -1044,7 +1073,7 @@ export class App {
       const bad = findUnprintable(text);
       if (bad.length) notes.push(`次の字は印刷できません（PDF では「〓」になるか、省かれます）: ${bad.join(' ')}`);
       const est = exact ? { ...exact, overflow: exact.lines > exact.maxLines } : estimateLines(text);
-      if (est.overflow) notes.push(`この文章は PDF で${exact ? '' : '約'}${est.lines}行になり、${est.maxLines}行を超えた分は印刷されません（文字は小さくしません）。`);
+      if (est.overflow) notes.push(`この文章は、文字を${MIN_TEXT_SIZE}ptまで小さくしても PDF で${exact ? '' : '約'}${est.lines}行になり、${est.maxLines}行を超えた分は印刷されません（文字はそれより小さくしません）。`);
       if (this.state.days.has(date) && !overwriteOk) {
         const before = savedItems.length;
         const photoNote = !photoDirty ? '' : !items.length ? '（写真を外します）' : before ? `（写真を${items.length}枚にします）` : '';
@@ -1171,6 +1200,7 @@ export class App {
         textWarn,
         h('div', { class: 'field font-row' }, h('label', { for: 'day-font' }, '文章のフォント'), fontSel),
         textPreview,
+        sizeNote,
         h('div', { class: 'save-row' }, saveBtn),
         status,
         commentSlot,
@@ -1794,7 +1824,7 @@ export class App {
         h('ul', { class: 'check-list' },
           item(!c.lowDpi.length, '写真の解像度', c.lowDpi.length ? `300dpi に届かない写真が${c.lowDpi.length}枚あります（印刷するとぼやけるかもしれません）。` : 'すべて300dpi 以上です。',
             c.lowDpi.map((x) => dayLink(x.date, `約${x.dpi}dpi`))),
-          item(!c.overflow.length, '文章のあふれ', c.overflow.length ? `${c.overflow.length}日分の文章が枠（${maxTextLines()}行）に入りきりません。入りきらない行は印刷されません（文字は小さくしません）。` : 'すべて枠に入ります。',
+          item(!c.overflow.length, '文章のあふれ', c.overflow.length ? `${c.overflow.length}日分の文章が、文字を${MIN_TEXT_SIZE}ptまで小さくしても枠に入りきりません。入りきらない行は印刷されません（文字はそれより小さくしません）。` : 'すべて枠に入ります。',
             c.overflow.map((x) => dayLink(x.date, `${x.lines}行（${x.lines - x.maxLines}行あふれ）`))),
           item(!c.unprintable.length, '印刷できない字', c.unprintable.length ? '絵にできない絵文字や外字など、PDF では「〓」になるか省かれる字があります（ふつうの絵文字は、PDF にカラーの絵で入ります）。' : 'ありません。',
             c.unprintable.map((x) => dayLink(x.date, x.chars.join(' ')))),
@@ -1838,7 +1868,7 @@ export class App {
             linesSvg([dateText], bookFace, { width: dateW, height: DIARY.dateSize * 1.45, size: DIARY.dateSize, label: formatJa(d.date) })),
           h('div', { class: 'pv-photo', style: `left:${x(left)};top:${y(DIARY.photo.y)};width:${x(DIARY.photo.w)};height:${y(DIARY.photo.h)}` }, img),
           svgBox('pv-text', `left:${x(left)};top:${y(DIARY.text.y)};width:${x(CONTENT_W)};height:${y(DIARY.text.h)}`,
-            linesSvg(shown, textFace, { width: mm(CONTENT_W), height: mm(DIARY.text.h), label: d.text })),
+            linesSvg(shown, textFace, { width: mm(CONTENT_W), height: mm(DIARY.text.h), size: d.size, lineGap: d.lineGap, label: d.text })),
           folio.checked ? h('div', { class: 'pv-folio', style: `left:${x(left)};width:${x(CONTENT_W)};top:${y(DIARY.folioBaseline - DIARY.folioSize * PT * 0.88)}` }, String(d.bodyPage)) : null,
           h('div', { class: 'pv-margin', style: `left:${x(left)};top:${y(MARGIN.top)};width:${x(CONTENT_W)};height:${y(TRIM_H_MM - MARGIN.top - MARGIN.bottom)}` }),
         );

@@ -42,9 +42,11 @@ describe('保存の時の確かめ', () => {
     expect(findUnprintable('ねこ🐈‍🍊と\u0007と')).toEqual(['🐈‍🍊', '\u0007', '']);
     expect(findUnprintable('ABC、①②〜※©™「」…\n改行')).toEqual([]);
   });
-  it('行数の目安: 200字は8行に入る。改行が多いとあふれる', () => {
-    expect(estimateLines('あ'.repeat(200))).toMatchObject({ lines: 7, maxLines: 8, overflow: false });
-    expect(estimateLines(Array.from({ length: 9 }, (_, i) => `${i + 1}行目`).join('\n'))).toMatchObject({ lines: 9, overflow: true });
+  it('行数の目安: 200字は11ptで8行に入る。多い日は8.5ptまで小さくし、改行が多いとあふれる', () => {
+    expect(estimateLines('あ'.repeat(200))).toMatchObject({ lines: 7, maxLines: 8, overflow: false, size: 11 });
+    expect(estimateLines(Array.from({ length: 9 }, (_, i) => `${i + 1}行目`).join('\n'))).toMatchObject({ lines: 9, maxLines: 9, overflow: false, size: 10.5 });
+    expect(estimateLines('あ'.repeat(400))).toMatchObject({ overflow: false });
+    expect(estimateLines(Array.from({ length: 12 }, (_, i) => `${i + 1}行目`).join('\n'))).toMatchObject({ lines: 12, maxLines: 11, overflow: true, size: 8.5 });
     expect(estimateLines('一行\n\n\n').lines).toBe(1);
   });
 });
@@ -120,11 +122,11 @@ const base = { title: '写真日記', from: '2026-12-01', to: '2027-01-31', foli
 describe('書き出し前のチェック', () => {
   it('あふれ・印刷できない字・300dpi 未満・印刷面積率を、PDF と同じ計算で出す', async () => {
     const entries = sampleEntries(6);
-    entries[1] = { ...entries[1], text: Array.from({ length: 10 }, (_, i) => `${i + 1}`).join('\n') };
+    entries[1] = { ...entries[1], text: Array.from({ length: 12 }, (_, i) => `${i + 1}`).join('\n') };
     entries[2] = { ...entries[2], text: '絵文字😀あり' };
     entries[3] = { ...entries[3], photo: { ...entries[3].photo!, width: 800, height: 600 } };
     const check = await checkBook({ ...base, entries });
-    expect(check.overflow).toEqual([{ date: entries[1].date, lines: 10, maxLines: 8 }]);
+    expect(check.overflow).toEqual([{ date: entries[1].date, lines: 12, maxLines: 11 }]);
     expect(check.unprintable).toEqual([{ date: entries[2].date, chars: ['😀'] }]);
     expect(check.lowDpi).toEqual([{ date: entries[3].date, dpi: 172 }]);
     expect(check.days.map((d) => d.bodyPage)).toEqual([1, 2, 3, 4, 5, 6]);

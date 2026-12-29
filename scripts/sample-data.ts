@@ -81,3 +81,18 @@ export function sampleEntries(count = TEXTS.length, opts: { noise?: number; star
     return { date, text, photo: { jpeg: photos.get(key)!, width: w, height: h } };
   });
 }
+
+/** 文章の上限を測る文（scripts/measure-max-chars.ts）。改行なし */
+export const MAX_CHAR_SAMPLES: Record<string, string> = {
+  日記の文: '今日は朝から雪が降っていて、駅までの道がまっ白だった。子どもたちが小さな雪だるまを三つ作っていて、通りかかった人がみんな笑顔になっていた。昼は近所のパン屋さんで、焼きたてのクロワッサンとあたたかいスープを買った。店の人が「今年もあと少しですね」と言った。夜はこたつで本を読み、みかんを2つ食べた。明日は晴れるらしいので、朝のうちに洗濯をして、午後は図書館まで歩いてみようと思う。',
+  英数字まじり: '12月26日（土）。Mt. Takao に登った。気温は3℃で、山頂の看板に「599m」とあった。帰りに ABC Cafe でココアを飲んだ。',
+  かなだけ: 'きょうは あさから ゆきが ふって、えきまでの みちが まっしろだった。こどもたちが ちいさな ゆきだるまを みっつ つくっていた。',
+  漢字だけ: '冬至翌日雪景色駅前商店街散策図書館読書午後晴天夕焼綺麗写真撮影帰宅入浴柚子湯就寝',
+  句読点の多い文: 'うん、うん。そう、そう。「はい」「いいえ」。ああ、ええ、まあ。ねえ、きいて。ほら、みて。',
+};
+
+/** 見本の長さの文（日記の文を、改行なしで n 字＝見た目の1字で数える） */
+export function textOfLength(n: number): string {
+  const g = Array.from(new Intl.Segmenter('ja', { granularity: 'grapheme' }).segment(MAX_CHAR_SAMPLES['日記の文'].repeat(10)), (s) => s.segment);
+  return g.slice(0, n).join('');
+}

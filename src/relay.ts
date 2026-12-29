@@ -21,7 +21,7 @@ export const RELAY_VERSION = 2;
 export const THUMBS_VERSION = 3;
 /** 一覧の文章の先頭が101字になり、文章の全体だけを読む texts が使える中継の版 */
 export const TEXTS_VERSION = 4;
-/** 一覧のカードに見せる文章の字数（超える分は「…」） */
+/** 中継が説明欄に入れる文章の先頭の字数（＋1字。超えていたら切れているとわかる）。カードは全文を読むまで、この字数に「…」を付けて見せる */
 export const EXCERPT_LEN = 100;
 
 /** 中継が説明欄に入れる文章の先頭と同じもの（101字。100字を超えていたら切れているとわかる。gas/Code.gs の excerpt_ と同じ） */
@@ -29,8 +29,13 @@ export function excerptOf(text: string): string {
   return Array.from(text).slice(0, EXCERPT_LEN + 1).join('');
 }
 
+/** 一覧のカードに見せる文章の全文（改行はそのまま。末尾の改行だけ落とす） */
+export function cardFullText(raw: string): string {
+  return normalizeText(raw).replace(/\n+$/, '');
+}
+
 /**
- * 一覧のカードに見せる文章。改行はそのまま（末尾の改行だけ落とす）、100字まで。超える分は「…」。
+ * 一覧のカードに、全文を読むまで見せる文章の先頭。改行はそのまま（末尾の改行だけ落とす）、100字まで。超える分は「…」。
  * 字は Unicode の1字ずつ数える（中継の説明欄と同じ）。見た目の1字（絵文字の組など）は途中で切らない。
  * 中継の一覧の先頭（101字）を渡しても、文章の全体を渡しても同じになる。
  */
@@ -47,9 +52,13 @@ export function cardExcerpt(raw: string): string {
   return `${out.replace(/\n+$/, '')}…`;
 }
 
-/** 前の版の中継（version 3 まで）が説明欄に入れた先頭は40字（UTF-16 で40）。ちょうど40なら、続きがあるかもしれない */
+/**
+ * 説明欄の先頭が切れているかもしれないか（カードに全文を出すため、切れていれば texts で全文を読む）。
+ * version 4 からの先頭は101字（Unicode の1字ずつ）で、100字を超えていれば切れている。
+ * 前の版の中継（version 3 まで）が入れた先頭は40字（UTF-16 で40）で、ちょうど40なら続きがあるかもしれない。
+ */
 export function excerptMaybeCut(excerpt: string): boolean {
-  return excerpt.length === 40;
+  return excerpt.length === 40 || Array.from(excerpt).length > EXCERPT_LEN;
 }
 
 export interface RelaySettings {

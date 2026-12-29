@@ -1,7 +1,7 @@
 import { graphemes } from './text';
 import { emojiKey, encodeEmoji } from './emoji';
 import { wrapText } from './wrap';
-import { CONTENT_W, DIARY, maxTextLines, mm } from './layout';
+import { CONTENT_W, fitText, mm } from './layout';
 
 /**
  * 保存の時の確かめ（フォントを読まずにできる範囲）。
@@ -39,12 +39,10 @@ function approxEm(s: string): number {
   return w;
 }
 
-/** PDF での行数の目安（11pt・行送り17pt・幅118mm、ぶら下げなし）。 */
-export function estimateLines(text: string): { lines: number; maxLines: number; overflow: boolean } {
-  const size = DIARY.textSize;
+/** PDF での行数と字の大きさの目安（幅118mm、ぶら下げなし。入らない日は 8.5pt まで小さくする。src/layout.ts の fitText）。 */
+export function estimateLines(text: string): { lines: number; maxLines: number; overflow: boolean; size: number } {
   // 絵にする絵文字は全角の1字（私用領域の1字に置き換えて数える。0x20000 より上なので全角）
-  const lines = wrapText(encodeEmoji(text), mm(CONTENT_W), (s) => approxEm(s) * size, { hang: false });
-  while (lines.length && lines[lines.length - 1] === '') lines.pop();
-  const max = maxTextLines();
-  return { lines: lines.length, maxLines: max, overflow: lines.length > max };
+  const body = encodeEmoji(text);
+  const t = fitText((size) => wrapText(body, mm(CONTENT_W), (s) => approxEm(s) * size, { hang: false }));
+  return { lines: t.lines.length, maxLines: t.maxLines, overflow: t.overflow, size: t.size };
 }

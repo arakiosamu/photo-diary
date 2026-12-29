@@ -300,3 +300,10 @@ textarea:focus, input:focus, select:focus { outline: 2px solid var(--accent); ou
 .comment-admin textarea { width: 100%; box-sizing: border-box; font: inherit; }
 @media print { .mama-comment-slot, .lightbox { display: none; } }
 .css-text img.emoji, .excerpt-css img.emoji { width: 1em; height: 1em; vertical-align: -0.12em; }
+
+/* 記録の画面のプレビュー: PDF の文章の枠と同じ組み方（字の大きさ・行送り・折り返し）。枠の幅（118mm）を画面の幅に合わせて縮め、入力欄の字より大きくはしない */
+.text-preview.page-text svg { max-width: calc(335.06 / 11 * 1rem); }
+.text-preview.page-text .css-page { container-type: inline-size; max-width: calc(335.06 / 11 * 1rem); }
+.css-page .css-line { white-space: pre; font-size: calc(var(--fs) * 100cqw); line-height: var(--lh); }
+.size-note { margin: -8px 0 12px; font-size: 0.8rem; color: var(--muted); opacity: 0.85; }
+.size-note:empty { display: none; }
