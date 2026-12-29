@@ -141,13 +141,14 @@ const main = async () => {
     const f = faces.get(def.id);
     if (!out[def.id] || !f) continue;
     const cells = [0, 1, 2, 3].map((n) => {
-      const before = wrapLikePdf(textWith(n), f.face).lines.length;
-      const after = wrapLikePdf(textWith(n), bodyOutlineFace(f.face, out[def.id], track[def.id] ?? 1)).lines.length;
-      return `${before}→${after}${after > 8 ? '✗' : ''}`;
+      const before = wrapLikePdf(textWith(n), f.face);
+      const after = wrapLikePdf(textWith(n), bodyOutlineFace(f.face, out[def.id], track[def.id] ?? 1));
+      const cell = (r: typeof after) => `${r.lines.length}${r.size < DIARY.textSize ? `（${r.size}pt）` : ''}`;
+      return `${cell(before)}→${cell(after)}${after.overflow ? '✗' : ''}`;
     });
     fit8.push(`| ${def.label} | ${cells.join(' | ')} |`);
   }
-  console.log(`200字の文の行数（11pt・補正なし→大きさと字間の補正あり。枠は8行、✗はあふれ）\n| フォント | 改行なし | 改行1つ | 改行2つ | 改行3つ |\n|---|---|---|---|---|\n${fit8.join('\n')}\n`);
+  console.log(`200字の文の行数（補正なし→大きさと字間の補正あり。11ptで8行に入らない時は小さくした大きさ、✗は8.5ptでもあふれ）\n| フォント | 改行なし | 改行1つ | 改行2つ | 改行3つ |\n|---|---|---|---|---|\n${fit8.join('\n')}\n`);
   console.log(`| フォント | かなの高さ | 漢字の高さ | 高さの比 | 送りの比 | 英数字の比 | 測った大きさ | 採用 | 補い先と、補う字の倍率 |\n|---|---|---|---|---|---|---|---|---|\n${rows.join('\n')}`);
   const body = Object.entries(out).map(([id, k]) => `  ${JSON.stringify(id)}: ${k},`).join('\n');
   const trackBody = Object.entries(track).map(([id, t]) => `  ${JSON.stringify(id)}: ${t},`).join('\n');

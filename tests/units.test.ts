@@ -19,10 +19,10 @@ describe('文字数（書記素）', () => {
     expect(graphemeCount('葛󠄀')).toBe(1); // 異体字セレクタ付き
   });
   it('残り文字数', () => {
-    expect(MAX_GRAPHEMES).toBe(200);
-    expect(remaining('')).toBe(200);
-    expect(remaining('あ'.repeat(200))).toBe(0);
-    expect(remaining('🍊'.repeat(201))).toBe(-1);
+    expect(MAX_GRAPHEMES).toBe(400);
+    expect(remaining('')).toBe(400);
+    expect(remaining('あ'.repeat(400))).toBe(0);
+    expect(remaining('🍊'.repeat(401))).toBe(-1);
   });
   it('改行コードをそろえる', () => {
     expect(normalizeText('a\r\nb\rc')).toBe('a\nb\nc');

@@ -38,7 +38,10 @@ export const DIARY = {
   /** 日付のベースライン（上から）。字面の上端が天の余白（12mm）にかからない位置 */
   dateBaseline: 17,
   photo: { y: 20, w: 118, h: 118 },
-  /** 文章の枠（上から143mm〜地の余白の手前196mm）。11pt・行送り17pt（フォントごとに見た目の大きさをそろえる倍率を掛ける。src/fontSizes.ts）。入らない時は縮めず、書き出し前に知らせる */
+  /**
+   * 文章の枠（上から143mm〜地の余白の手前196mm）。基準は11pt・行送り17pt（フォントごとに見た目の大きさをそろえる倍率を掛ける。src/fontSizes.ts）。
+   * 入らない日は 0.5pt ずつ 8.5pt まで小さくする（TEXT_SIZES。行送りも同じ割合）。8.5pt でも入らない時は、書き出し前に知らせる
+   */
   text: { y: 143, h: 53 },
   textSize: 11, // pt
   lineGap: 17, // pt
@@ -51,10 +54,48 @@ export function contentLeft(bodyPage: number): number {
   return bodyPage % 2 === 1 ? MARGIN.gutter : MARGIN.fore;
 }
 
-/** 文章の枠に入る行数（11pt・行送り17pt。1行目の字面の上端から最終行の字面の下端まで） */
-export function maxTextLines(size = DIARY.textSize, gap = DIARY.lineGap): number {
+/** 文章の枠に入る行数（既定は11pt・行送り17pt。1行目の字面の上端から最終行の字面の下端まで） */
+export function maxTextLines(size: number = DIARY.textSize, gap: number = DIARY.lineGap): number {
   const box = mm(DIARY.text.h);
-  return Math.floor((box - size * (FONT_ASCENT + FONT_DESCENT)) / gap) + 1;
+  return Math.floor((box - size * (FONT_ASCENT + FONT_DESCENT)) / gap + 1e-9) + 1;
+}
+
+/** 本文の字の大きさの候補（pt。大きい順）。文章が枠に入る、いちばん大きいものを使う */
+export const TEXT_SIZES = [11, 10.5, 10, 9.5, 9, 8.5] as const;
+/** いちばん小さい字（これでも入らない日は、入る行までだけ印刷する） */
+export const MIN_TEXT_SIZE = TEXT_SIZES[TEXT_SIZES.length - 1];
+
+/** 字の大きさに合わせた行送り（17pt × 大きさ/11） */
+export function lineGapFor(size: number): number {
+  return (DIARY.lineGap * size) / DIARY.textSize;
+}
+
+/** 文章の枠での組み方（字の大きさ・行送り・折り返した行） */
+export interface FittedText {
+  size: number;
+  lineGap: number;
+  lines: string[];
+  /** その大きさで枠に入る行数 */
+  maxLines: number;
+  /** いちばん小さい字でも枠からあふれる（lines.length > maxLines） */
+  overflow: boolean;
+}
+
+/**
+ * 文章が枠に入る、いちばん大きい字（TEXT_SIZES）を選ぶ。wrap(size) はその大きさで枠の幅に折り返した行。
+ * PDF・書き出し前のチェック・画面のプレビュー・保存の時の目安で同じ選び方をする。末尾の空行は数えない。
+ */
+export function fitText(wrap: (size: number) => string[]): FittedText {
+  let last: FittedText | null = null;
+  for (const size of TEXT_SIZES) {
+    const lines = wrap(size);
+    while (lines.length && lines[lines.length - 1] === '') lines.pop();
+    const lineGap = lineGapFor(size);
+    const maxLines = maxTextLines(size, lineGap);
+    last = { size, lineGap, lines, maxLines, overflow: lines.length > maxLines };
+    if (!last.overflow) return last;
+  }
+  return last!;
 }
 
 /** 印刷で求める写真の実効解像度（依頼: 印刷サイズで 300dpi 以上）。 */

@@ -1,7 +1,7 @@
 import { fallbackFit, type OutlineFont, type OutlineGlyph } from './textface';
 import { planLine } from './spacing';
 import { wrapText } from './wrap';
-import { CONTENT_W, DIARY, FONT_ASCENT, maxTextLines, mm } from './layout';
+import { CONTENT_W, DIARY, FONT_ASCENT, fitText, mm, type FittedText } from './layout';
 import { normalizeText, sanitizeForFont } from './text';
 import { emojiBox, emojiUrl, encodeEmoji, isEmojiPlaceholder, placeholderKey } from './emoji';
 
@@ -91,12 +91,13 @@ export function glyphPath(g: OutlineGlyph): string {
   return out.join('');
 }
 
-/** PDF の本文と同じ折り返し（src/pdf.ts の layoutText と同じ条件）。画面のプレビューの折り返しとは別で、あふれの確かめに使う */
-export function wrapLikePdf(text: string, face: OutlineFace): { lines: string[]; maxLines: number } {
-  const size = DIARY.textSize;
-  const lines = wrapText(face.sanitize(normalizeText(text)), mm(CONTENT_W), (s) => face.width(s, size), { hang: false });
-  while (lines.length && lines[lines.length - 1] === '') lines.pop();
-  return { lines, maxLines: maxTextLines() };
+/**
+ * PDF の本文と同じ組み方（src/pdf.ts の layoutText と同じ条件）。字の大きさ（11〜8.5pt）・行送り・折り返しが PDF と同じになる。
+ * 記録の画面のプレビュー（drawDayText）と、あふれの確かめに使う。
+ */
+export function wrapLikePdf(text: string, face: OutlineFace): FittedText {
+  const body = face.sanitize(normalizeText(text));
+  return fitText((size) => wrapText(body, mm(CONTENT_W), (s) => face.width(s, size), { hang: false }));
 }
 
 /**

@@ -138,14 +138,14 @@ test('保存に失敗したら入力を残し、「保存済み」と出さな�
   expect(await page.evaluate(() => localStorage.getItem('photo-diary.draft.2026-12-22'))).toBeNull();
 });
 
-test('200字の文章と改行の多い文章: 200字は8行に収まり、改行が多いと保存の時と書き出し前に知らせる', async ({ page }) => {
+test('200字の文章と改行の多い文章: 200字は11ptで8行に収まり、改行が多いと8.5ptでもあふれることを保存の時と書き出し前に知らせる', async ({ page }) => {
   const gas = new GasSandbox();
   await setupMocks(page, gas);
   const dialogs = acceptDialogs(page);
   await page.goto('./#/day/2026-12-01');
   const long = '今日は朝から晴れて、近所の公園まで散歩に出かけた。'.repeat(8).slice(0, 200);
   await page.locator('#diary-text').fill(long);
-  await expect(page.locator('#counter')).toHaveText('残り 0 字');
+  await expect(page.locator('#counter')).toHaveText('残り 200 字');
   await expect(page.locator('#text-warn')).toBeEmpty();
   await page.getByRole('button', { name: '保存する' }).click();
   await expect(page.getByText(/保存しました/)).toBeVisible();
@@ -155,7 +155,7 @@ test('200字の文章と改行の多い文章: 200字は8行に収まり、改�
   const lines = Array.from({ length: 12 }, (_, i) => `${i + 1}行目`).join('\n');
   await page.locator('#diary-text').fill(lines);
   // フォントを読む前は目安（約）、読んだあとは PDF と同じ折り返しで数えた行数
-  await expect(page.locator('#text-warn')).toContainText(/PDF では約?12行になり、8行を超えた分は印刷されません/);
+  await expect(page.locator('#text-warn')).toContainText(/8\.5ptまで小さくしても、PDF では約?12行になり、11行を超えた分は印刷されません/);
   await expect(page.locator('#text-warn')).toContainText('PDF では12行になり', { timeout: 30_000 });
   await page.getByRole('button', { name: '保存する' }).click();
   await expect(page.getByText(/保存しました/)).toBeVisible();
@@ -170,7 +170,7 @@ test('200字の文章と改行の多い文章: 200字は8行に収まり、改�
   await page.getByRole('button', { name: 'チェックとプレビュー' }).click();
   const overflow = page.locator('.check-list > li').filter({ hasText: '文章のあふれ' });
   await expect(overflow).toHaveClass(/ng/, { timeout: 60_000 });
-  await expect(overflow).toContainText('2026年12月2日（水） 12行（4行あふれ）');
+  await expect(overflow).toContainText('2026年12月2日（水） 12行（1行あふれ）');
   await expect(page.locator('.check-list > li').filter({ hasText: '文章のあふれ' })).not.toContainText('12月1日');
 });
 

@@ -9,7 +9,8 @@ import { buildDiaryPdf, type BuildOptions } from '../src/pdf';
 import { applyLut, brightenLut, DEFAULT_BRIGHTEN } from '../src/color';
 import { COVER_ARTS, COVER_KEYS, COVER_SETS, coverArt } from '../src/coverDesign';
 import type { CoverArt } from '../src/coverDesign';
-import { sampleEntries } from './sample-data';
+import { sampleEntries, textOfLength } from './sample-data';
+import { MAX_GRAPHEMES } from '../src/text';
 import { loadEmojiFiles } from './emoji-loader';
 
 const read = (rel: string) => new Uint8Array(readFileSync(new URL(rel, import.meta.url)));
@@ -68,6 +69,15 @@ const EMOJI_TEXTS = [
   'ねこ🐈‍🍊（絵のない並び）と、ふつうの字。',
 ];
 const EMOJI_FONT_IDS = ['default', 'shippori', 'aiko', 'amayadori', 'cinetime'];
+
+// 文章の多い日の見本: 200字（11pt のまま）・300字・上限の字数（小さくする）・改行の多い日（8.5pt でもあふれる）。絵文字も1つ入れる
+const TEXTFIT_TEXTS = [
+  textOfLength(200),
+  textOfLength(300),
+  `${textOfLength(MAX_GRAPHEMES - 1)}🍊`,
+  Array.from({ length: 12 }, (_, i) => `${i + 1}行目の文。`).join('\n'),
+];
+const TEXTFIT_FONT_IDS = ['default', 'shippori', 'aiko', 'amayadori', 'kamome'];
 
 const lut = brightenLut(DEFAULT_BRIGHTEN);
 const brighten = async (bytes: Uint8Array) => {
@@ -199,6 +209,22 @@ const variants = [
     coverArt: undefined,
     transformPhoto: undefined,
     entries: entries.slice(0, EMOJI_TEXTS.length).map((e, i) => ({ ...e, text: EMOJI_TEXTS[i] })),
+    bodyFontBytes: bytesFor(f),
+    bodyFontId: f.id,
+    bodyFontFallback: fallbackFor(BODY_FONTS, f),
+    bodyLegacy: f.legacy
+      ? { map: f.legacy.map, extra: f.legacy.extra ? { bytes: new Uint8Array(readFileSync(`public/fonts/extra/${f.legacy.extra.file}`)), map: f.legacy.extra.map } : undefined }
+      : null,
+  })),
+  // 文章の多い日の見本（本文のフォントごと。表紙なし・中綴じ）
+  ...BODY_FONTS.filter((f) => TEXTFIT_FONT_IDS.includes(f.id)).map((f) => ({
+    file: `artifacts/sample-textfit-${f.id}.pdf`,
+    label: `文章の多い日: ${f.label}`,
+    binding: 'saddle' as const,
+    covers: false,
+    coverArt: undefined,
+    transformPhoto: undefined,
+    entries: entries.slice(0, TEXTFIT_TEXTS.length).map((e, i) => ({ ...e, text: TEXTFIT_TEXTS[i] })),
     bodyFontBytes: bytesFor(f),
     bodyFontId: f.id,
     bodyFontFallback: fallbackFor(BODY_FONTS, f),

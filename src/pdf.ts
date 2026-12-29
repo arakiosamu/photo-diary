@@ -2,7 +2,7 @@ import { PDFDict, PDFDocument, PDFFont, PDFName, PDFPage, degrees, rgb, type RGB
 import fontkit from '@pdf-lib/fontkit';
 import { loadSubsetter } from './subset';
 import { sizeAdjust, trackingOf } from './fontSizes';
-import { CONTENT_W, DIARY, TARGET_DPI, FONT_ASCENT, FONT_DESCENT, PAGE_H, PAGE_W, SAFE_MM, TRIM_BOX, contentLeft, maxTextLines, mm, photoDpis, photoRects, trimTopLeftToPdf } from './layout';
+import { CONTENT_W, DIARY, TARGET_DPI, FONT_ASCENT, FONT_DESCENT, PAGE_H, PAGE_W, SAFE_MM, TRIM_BOX, contentLeft, fitText, mm, photoDpis, photoRects, trimTopLeftToPdf, type FittedText } from './layout';
 import { formatJa, formatJaShort } from './dates';
 import { planPages, type Binding, type PagePlan } from './pagination';
 import { graphemes, normalizeText } from './text';
@@ -102,24 +102,14 @@ function setBoxes(page: PDFPage) {
   page.setTrimBox(TRIM_BOX.x, TRIM_BOX.y, TRIM_BOX.width, TRIM_BOX.height);
 }
 
-export interface TextLayout {
-  size: number;
-  lineGap: number;
-  lines: string[];
-  /** 枠に入る行数 */
-  maxLines: number;
-  /** 枠からあふれる（lines.length > maxLines） */
-  overflow: boolean;
-}
+export type TextLayout = FittedText;
 
-/** 文章を本文枠の幅で折り返す。文字は縮めない（11pt・行送り17pt。face はフォントごとの倍率を掛けたもの）。あふれるかどうかも返す。 */
+/**
+ * 文章を本文枠の幅で折り返す。入らない日は字を 0.5pt ずつ 8.5pt まで小さくする（行送りも同じ割合。src/layout.ts の fitText）。
+ * face はフォントごとの倍率と字間を掛けたもの（倍率は小さくしても掛けたまま）。8.5pt でもあふれるかどうかも返す。
+ */
 export function layoutText(text: string, face: Pick<TextFace, 'width'>): TextLayout {
-  const size = DIARY.textSize;
-  const lines = wrapText(text, mm(CONTENT_W), (s) => face.width(s, size), { hang: false });
-  // 末尾の空行は数えない
-  while (lines.length && lines[lines.length - 1] === '') lines.pop();
-  const maxLines = maxTextLines();
-  return { size, lineGap: DIARY.lineGap, lines, maxLines, overflow: lines.length > maxLines };
+  return fitText((size) => wrapText(text, mm(CONTENT_W), (s) => face.width(s, size), { hang: false }));
 }
 
 function drawCentered(page: PDFPage, text: string, cf: TextFace, size: number, yFromTopMm: number, color = INK) {
@@ -258,7 +248,7 @@ export interface BookCheck {
   plan: PagePlan;
   /** 1日ごとの折り返し（本文ページのプレビューにも使う） */
   /** dpi は、その日の写真のうちいちばん低いもの（写真がなければ null） */
-  days: { date: string; text: string; lines: string[]; maxLines: number; bodyPage: number; dpi: number | null }[];
+  days: { date: string; text: string; lines: string[]; maxLines: number; size: number; lineGap: number; bodyPage: number; dpi: number | null }[];
   overflow: BookReport['overflow'];
   /** 印刷できない字（PDF では「〓」になるか、省かれる） */
   unprintable: { date: string; chars: string[] }[];
@@ -302,7 +292,7 @@ export async function checkBook(opts: BuildOptions): Promise<BookCheck> {
     const dpis = photoDpis(printPhotos(entry));
     const dpi = dpis.length ? Math.min(...dpis) : null;
     if (dpi !== null && dpi < TARGET_DPI) lowDpi.push({ date: entry.date, dpi: Math.round(dpi) });
-    days.push({ date: entry.date, text: texts[idx], lines: t.lines, maxLines: t.maxLines, bodyPage, dpi });
+    days.push({ date: entry.date, text: texts[idx], lines: t.lines, maxLines: t.maxLines, size: t.size, lineGap: t.lineGap, bodyPage, dpi });
     areas.push(diaryArea(bf, textFace(entry), font, entry, t, bodyPage, opts.folio) / trimArea);
   });
   for (let i = 0; i < plan.blankPages; i++) areas.push(0);

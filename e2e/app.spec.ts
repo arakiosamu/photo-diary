@@ -51,9 +51,9 @@ test('初回に中継の URL と合言葉を入れ、写真と文章を保存し
   await page.locator('#pick-gallery').setInputFiles({ name: 'IMG_0001.jpg', mimeType: 'image/jpeg', buffer: jpegWithExif(3000, 2000, 6) });
   await expect(page.locator('.photo-box img')).toBeVisible();
   const counter = page.locator('#counter');
-  await expect(counter).toHaveText('残り 200 字');
+  await expect(counter).toHaveText('残り 400 字');
   await page.locator('#diary-text').fill('冬至の次の日。🍊🐈‍🍊 ゆず湯の残りでみかんを温めた。');
-  await expect(counter).toHaveText(`残り 175 字`);
+  await expect(counter).toHaveText(`残り 375 字`);
   // 絵にできる絵文字（🍊）は PDF にカラーの絵で入るので知らせない。絵のない並び（🐈‍🍊）は、入力中と保存の時に知らせる
   await expect(page.locator('#text-warn')).toContainText('印刷できない字があります: 🐈‍🍊（');
   const dialogs: string[] = [];
@@ -115,14 +115,16 @@ test('中継が古い版なら、デプロイし直すよう表示する', async
   await expect(page.getByRole('link', { name: '中継の設定を変える' })).toBeVisible();
 });
 
-test('200字を超えると保存できない', async ({ page }) => {
+test('400字を超えると保存できない', async ({ page }) => {
   const gas = new GasSandbox();
   await setupMocks(page, gas);
   await page.goto('./#/day/2026-12-20');
-  await page.locator('#diary-text').fill('あ'.repeat(199) + '👨‍👩‍👧');
+  await expect(page.locator('#diary-text')).toHaveAttribute('placeholder', '今日のこと（400字まで）');
+  await expect(page.locator('#counter')).toHaveText('残り 400 字');
+  await page.locator('#diary-text').fill('あ'.repeat(399) + '👨‍👩‍👧');
   await expect(page.locator('#counter')).toHaveText('残り 0 字');
   await expect(page.getByRole('button', { name: '保存する' })).toBeEnabled();
-  await page.locator('#diary-text').fill('あ'.repeat(201));
+  await page.locator('#diary-text').fill('あ'.repeat(401));
   await expect(page.locator('#counter')).toHaveText('1 字オーバー');
   await expect(page.getByRole('button', { name: '保存する' })).toBeDisabled();
 });
@@ -334,34 +336,38 @@ test('スマホの幅（360px）: 一覧のカードの文章はカードの幅�
   await page.locator('.entry-list').scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${SHOTS}/12-list-wrap-360.png`, fullPage: true });
 
-  // 記録画面のプレビュー: 入力欄と同じ大きさの字で、枠の幅に合わせて折り返す（印刷の改行とは別）。印刷の点線は引かない
-  for (const [d, minLines] of [['20', 4], ['22', 12]] as const) {
+  // 記録画面のプレビュー: PDF の文章の枠と同じ組み方（字の大きさ・行送り・折り返し）。枠の幅（118mm）を画面の幅に合わせて縮める。印刷の点線は引かない
+  for (const [d, lines] of [['20', 3], ['22', 12]] as const) {
     await page.goto(`./#/day/2026-12-${d}`);
     const svg = page.locator('.text-preview svg');
     await expect(svg.locator('use').first()).toBeAttached({ timeout: 30_000 });
-    await expect.poll(() => svg.locator('g').count()).toBeGreaterThanOrEqual(minLines);
+    await expect.poll(() => svg.locator('g').count()).toBe(lines);
     const [boxB, svgB] = [await page.locator('.text-preview').boundingBox(), await svg.boundingBox()];
     expect(svgB!.x + svgB!.width).toBeLessThanOrEqual(boxB!.x + boxB!.width);
-    // SVG は縮めずに等倍で描く（1単位 = 1px）。字の大きさは入力欄と同じ
-    const scale = await svg.evaluate((el) => el.getBoundingClientRect().width / (el as SVGSVGElement).viewBox.baseVal.width);
-    expect(Math.abs(scale - 1)).toBeLessThan(0.01);
-    expect(await page.locator('.text-preview').evaluate((el) => getComputedStyle(el).fontSize)).toBe(await page.locator('#diary-text').evaluate((el) => getComputedStyle(el).fontSize));
+    // SVG の幅は PDF の枠の幅（118mm = 334.5pt）
+    expect(await svg.evaluate((el) => (el as SVGSVGElement).viewBox.baseVal.width)).toBeCloseTo(334.5, 0);
     await expect(svg.locator('line')).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
     await page.locator('.text-preview').scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${SHOTS}/13-preview-360-${d}.png` });
   }
+  // 12行の日は 8.5pt でも枠（11行）に入らない: 文字の大きさの一言と、あふれの知らせ
+  await expect(page.locator('.size-note')).toHaveText('文字の大きさ 8.5pt');
+  await expect(page.locator('#text-warn')).toContainText('8.5ptまで小さくしても');
   // 空の行もそのまま（入力中のプレビュー）
   await page.locator('#diary-text').fill('一行目\n\n三行目');
   await expect.poll(() => page.locator('.text-preview svg g').count()).toBe(3);
   await expect.poll(() => page.locator('.text-preview svg g').nth(1).locator('use').count()).toBe(0);
+  await expect(page.locator('.size-note')).toBeHidden();
 
-  // 画面の幅が変わったら、プレビューも折り返し直す
+  // 画面の幅が変わっても、折り返しは PDF と同じまま（縮めて見せるだけ）
   await page.locator('#diary-text').fill(long);
-  await expect.poll(() => page.locator('.text-preview svg g').count()).toBeGreaterThanOrEqual(4);
-  const linesAt360 = await page.locator('.text-preview svg g').count();
+  await expect.poll(() => page.locator('.text-preview svg g').count()).toBe(3);
   await page.setViewportSize({ width: 300, height: 740 });
-  await expect.poll(() => page.locator('.text-preview svg g').count()).toBeGreaterThan(linesAt360);
+  await expect.poll(() => page.locator('.text-preview svg g').count()).toBe(3);
+  const svgW = (await page.locator('.text-preview svg').boundingBox())!.width;
+  const boxW = (await page.locator('.text-preview').boundingBox())!.width;
+  expect(svgW).toBeLessThan(boxW);
   await page.setViewportSize({ width: 360, height: 740 });
 
   // フロップデザインフォント: かなと英数字はこのフォントの字形、漢字と句読点は Noto Sans JP（この字体のファイルには漢字・句読点がない）
@@ -386,7 +392,7 @@ test('入力欄で改行とスペースを薄い記号で見せる（Android Chr
   await expect(mirror.locator('.ws-zsp')).toHaveCount(1);
   await expect(mirror.locator('.ws-nl')).toHaveCount(3);
   // 記号は入力の字数に入らない
-  await expect(page.locator('#counter')).toHaveText(`残り ${200 - [...text].length} 字`);
+  await expect(page.locator('#counter')).toHaveText(`残り ${400 - [...text].length} 字`);
 
   // 写しは textarea と同じ所で折り返す（高さと幅が同じ）。字の位置も同じ
   const geom = async () => page.evaluate(() => {
@@ -459,7 +465,7 @@ test('入力欄で改行とスペースを薄い記号で見せる（Android Chr
   await page.screenshot({ path: `${SHOTS}/14-whitespace-marks-${browserName}.png` });
 });
 
-test('一覧のカードは文章を100字まで（超える分は「…」）。前の版の中継で40字で切れた日も、表示中の月の分だけ文章を読んで補う', async ({ page }) => {
+test('一覧のカードは文章の全文を出す。説明欄の先頭（101字、前の版の中継では40字）で切れている日は、表示中の月の分だけ全文を読んで補う', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 740 });
   const gas = new GasSandbox();
   const relay = new RelayClient({ url: RELAY_URL, token: gas.token }, gas.fetch);
@@ -477,11 +483,9 @@ test('一覧のカードは文章を100字まで（超える分は「…」）�
   await page.goto('./#/calendar');
   const card = (d: string) => page.locator('.entry-list li').filter({ hasText: `2026年12月${d}日` }).locator('.entry-text');
   const hidden = (d: string) => card(d).locator('.visually-hidden');
-  // 100字まで、超える分は「…」。改行はそのまま
-  const head100 = `${Array.from(long).slice(0, 100).join('')}…`;
-  await expect(hidden('20')).toHaveText(head100, { timeout: 30_000 });
-  // 40字で切れていた日も、文章を読んで補う（この日は100字以内なので全部。フォントはその日のまま）
-  expect(Array.from(old).length).toBeLessThanOrEqual(100);
+  // 100字を超える日も全文（「…」なし）。改行はそのまま
+  await expect(hidden('20')).toHaveText(long, { timeout: 30_000 });
+  // 40字で切れていた日も、文章を読んで補う（フォントはその日のまま）
   await expect(hidden('21')).toHaveText(old, { timeout: 30_000 });
   await expect(hidden('22')).toHaveText('短い日。');
   // 文章は1回の texts でまとめて読み、写真つきの get はしない。表示中でない月（11月）の日は読まない
