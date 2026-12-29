@@ -49,7 +49,8 @@ test('初回に中継の URL と合言葉を入れ、写真と文章を保存し
 
   // 横長 3000x2000 の画素に「時計回りに90度回す」向き（6）が付いた写真 → 縦長 1600x2400 になるはず
   await page.locator('#pick-gallery').setInputFiles({ name: 'IMG_0001.jpg', mimeType: 'image/jpeg', buffer: jpegWithExif(3000, 2000, 6) });
-  await expect(page.locator('.photo-box img')).toBeVisible();
+  // 最初のテストなので、CI ではブラウザの起動直後の写真の読み込み（3000x2000 の縮小）に5秒より長くかかることがある
+  await expect(page.locator('.photo-box img')).toBeVisible({ timeout: 30_000 });
   const counter = page.locator('#counter');
   await expect(counter).toHaveText('残り 400 字');
   await page.locator('#diary-text').fill('冬至の次の日。🍊🐈‍🍊 ゆず湯の残りでみかんを温めた。');
