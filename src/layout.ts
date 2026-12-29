@@ -1,3 +1,4 @@
+import { layoutPhotos, type Rect, type Size } from './photoLayout';
 /**
  * A5 冊子のページの寸法。製本直送.com の仕様（docs/print-spec.md）に合わせる。
  * 座標はすべて pt（1pt = 1/72 inch）。PDF の原点は左下。
@@ -75,3 +76,16 @@ export function effectiveDpi(pxW: number, pxH: number): number {
 
 /** 縮小時の長辺の画素数。どの縦横比でも写真枠（118mm）で 500dpi 以上になる。 */
 export const MAX_LONG_EDGE = 2400;
+
+/**
+ * その日の写真（1〜4枚、並び順）を写真枠に並べた位置（写真枠の左上から、mm）。並べ方は src/photoLayout.ts。
+ * 1枚の時は fitPhoto と同じ（枠に収めて真ん中）。
+ */
+export function photoRects(sizes: Size[]): Rect[] {
+  return layoutPhotos(sizes, DIARY.photo.w, DIARY.photo.h)?.rects ?? [];
+}
+
+/** 並べた時の、写真ごとの実効解像度（dpi） */
+export function photoDpis(sizes: Size[]): number[] {
+  return photoRects(sizes).map((r, i) => Math.min(sizes[i].width / (r.width / 25.4), sizes[i].height / (r.height / 25.4)));
+}

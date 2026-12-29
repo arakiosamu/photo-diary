@@ -91,6 +91,27 @@ a { color: var(--accent); }
 .photo-box { aspect-ratio: 118 / 114; background: #eef0f7; border-radius: var(--radius); display: grid; place-items: center; overflow: hidden; border: 1px solid var(--line); }
 .photo-box img { width: 100%; height: 100%; object-fit: contain; background: #fff; }
 .pick-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 12px 0 18px; }
+/* 写真が2枚以上の日: 写真枠（118×118mm）と同じ正方形に、PDF と同じ位置で並べる（src/photoView.ts） */
+.photo-grid { position: relative; aspect-ratio: 1; background: #fff; }
+.photo-grid img { position: absolute; object-fit: cover; background: #fff; }
+/* 記録画面の枠は 118:114 なので、正方形は高さいっぱい（幅の 114/118） */
+.photo-box .photo-grid { width: calc(100% * 114 / 118); }
+.pv-photo .photo-grid { width: 100%; height: 100%; }
+.pv-photo .photo-grid img { max-width: none; max-height: none; }
+/* 写真の並び（2枚以上の時）: 小さな写真・番号・前へ／後ろへ／外す */
+.photo-strip { list-style: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; padding: 0; margin: 10px 0 0; }
+.photo-strip[hidden] { display: none; }
+.photo-chip { position: relative; background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; display: grid; grid-template-rows: auto auto; }
+.photo-chip img { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; background: #eef0f7; }
+.photo-no { position: absolute; top: 4px; left: 4px; min-width: 22px; height: 22px; border-radius: 11px; background: rgb(0 0 0 / 0.55); color: #fff; font-size: 0.8rem; font-weight: 700; display: grid; place-items: center; }
+.photo-actions { display: flex; }
+.chip-btn { flex: 1; min-height: 44px; font: inherit; font-size: 1.15rem; border: none; border-top: 1px solid var(--line); background: none; color: var(--navy); cursor: pointer; }
+.chip-btn + .chip-btn { border-left: 1px solid var(--line); }
+.chip-btn:disabled { color: #c3c6d2; cursor: default; }
+.chip-btn.danger { color: var(--danger); }
+.photo-count { margin: 6px 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.photo-count .remove-photo { min-height: 32px; color: var(--danger); font-size: 0.85rem; }
+.pick-row label.disabled { opacity: 0.45; pointer-events: none; }
 .field-label { display: block; font-weight: 600; margin-bottom: 6px; }
 textarea, input[type='text'], input[type='date'], input[type='url'], input[type='password'], select {
   width: 100%; font: inherit; font-size: 1rem; line-height: 1.7;
@@ -155,6 +176,8 @@ textarea:focus, input:focus, select:focus { outline: 2px solid var(--accent); ou
 .cal-day .cal-thumb { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 10px; }
 .cal-day.has-thumb > span { position: relative; z-index: 1; align-self: start; justify-self: start; margin: 2px 4px; font-size: 0.75rem; padding: 0 4px; border-radius: 6px; background: rgb(0 0 0 / 0.45); color: #fff; }
 .cal-day.has-thumb::after { display: none; }
+/* 写真が2枚以上の日の枚数の印（右下） */
+.cal-day > .cal-count, .cal-day.has-thumb > .cal-count { position: absolute; z-index: 1; right: 3px; bottom: 3px; margin: 0; min-width: 16px; height: 16px; padding: 0 3px; border-radius: 8px; background: rgb(0 0 0 / 0.6); color: #fff; font-size: 0.65rem; font-weight: 700; line-height: 16px; text-align: center; }
 .links { margin: 18px 0 80px; }
 
 /* 記録の画面 */

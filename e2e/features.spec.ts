@@ -188,8 +188,9 @@ test('本を作る: チェック一覧・本文のプレビュー・月ごとの
   await expect(page.locator('.summary')).toHaveText('30日分 → 全32ページ（表紙・裏表紙＋本文30ページ）');
   await page.getByRole('button', { name: 'チェックとプレビュー' }).click();
   const items = page.locator('.check-list > li');
-  await expect(items).toHaveCount(5, { timeout: 60_000 });
+  await expect(items).toHaveCount(6, { timeout: 60_000 });
   await expect(items.filter({ hasText: '写真の解像度' })).toContainText('2026年12月13日（日） 約172dpi');
+  await expect(items.filter({ hasText: 'PDF の大きさ' })).toContainText('上限 1GB');
   // 絵にできる絵文字（😀）は知らせず、絵のない並び（🐈‍🍊）だけ知らせる
   await expect(items.filter({ hasText: '印刷できない字' })).toContainText('🐈‍🍊');
   await expect(items.filter({ hasText: '印刷できない字' })).not.toContainText('😀');

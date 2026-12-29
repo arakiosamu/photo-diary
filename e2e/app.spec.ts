@@ -177,7 +177,7 @@ test('一覧・記録・書き出しの画面写真と、PDF の書き出し', a
   stats.maxInFlight = 0;
   await page.getByRole('button', { name: 'PDFを作る' }).click();
   // 書き出し前のチェック一覧と本文のプレビュー
-  await expect(page.locator('.check-list > li')).toHaveCount(5, { timeout: 90_000 });
+  await expect(page.locator('.check-list > li')).toHaveCount(6, { timeout: 90_000 });
   await expect(page.locator('.pv-page').first()).toBeVisible();
   const link = page.getByRole('link', { name: 'PDFを保存する' });
   const anyway = page.getByRole('button', { name: 'このまま作る' });
