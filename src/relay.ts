@@ -2,7 +2,7 @@ import type { Ymd } from './dates';
 import type { DiaryEntryJson, PhotoMeta } from './types';
 import { readJpegSize } from './exif';
 import { graphemes, normalizeText } from './text';
-import { COMMENTS_DATE, commentsEntry, parseComments, type CommentMap } from './comments';
+import { COMMENT_PHOTO_KIND, COMMENTS_DATE, commentPhotoDate, commentsEntry, freeCommentSlots, parseCommentPhotoDate, parseComments, type CommentMap, type CommentPhoto } from './comments';
 import { EXTRA_KIND, parseSlotDate, photoMetas, planSlots, slotDate, SLOTS } from './photoSlots';
 
 /**
@@ -160,6 +160,8 @@ export class RelayClient {
     for (const e of r.entries ?? []) {
       // ママからのコメントの置き場（src/comments.ts）は日記ではない
       if (e.date === COMMENTS_DATE) continue;
+      // コメントの写真の置き場（src/comments.ts）も日記ではない
+      if (parseCommentPhotoDate(e.date)) continue;
       // 2枚目〜4枚目の写真の置き場（src/photoSlots.ts）も日記ではない。枚数だけ数える
       const slot = parseSlotDate(e.date);
       if (slot) {
@@ -316,9 +318,49 @@ export class RelayClient {
     return parseComments(r.entry);
   }
 
-  /** ママからのコメントを全部の日の分まとめて保存する（写真は送らない）。 */
+  /** ママからのコメントを全部の日の分まとめて保存する（写真は送らない。写真は storeCommentPhotos で先に送る）。 */
   async saveComments(map: CommentMap): Promise<void> {
     await this.call('save', { date: COMMENTS_DATE, entry: commentsEntry(map) });
+  }
+
+  /** コメントの写真を1枚読む（置き場は src/comments.ts の commentPhotoDate）。なければ null。 */
+  async getCommentPhoto(date: Ymd, slot: number): Promise<Uint8Array | null> {
+    const r = await this.getRaw(commentPhotoDate(date, slot));
+    return r && typeof r.photo === 'string' && r.photo ? base64ToBytes(r.photo) : null;
+  }
+
+  /**
+   * その日のコメントの写真を、この並びにする（コメントの JSON はまだ保存しない）。
+   * items は、残す写真（slot つき）か新しい写真（blob つき）。新しい写真だけを送り、使っていない置き場に置く。
+   * 返す photos をコメントに入れて saveComments し、そのあとで remove の置き場を deleteCommentPhotos で消す
+   * （途中で失敗しても、前の JSON が指す写真は残る）。
+   */
+  async storeCommentPhotos(
+    date: Ymd,
+    items: ({ slot: number; width: number; height: number } | { blob: Blob; width: number; height: number })[],
+    prev: CommentPhoto[] = [],
+  ): Promise<{ photos: CommentPhoto[]; remove: number[] }> {
+    const kept = items.flatMap((p) => ('slot' in p ? [p.slot] : []));
+    const fresh = freeCommentSlots(kept, prev.map((p) => p.slot), items.length - kept.length);
+    const photos: CommentPhoto[] = [];
+    let k = 0;
+    for (const p of items) {
+      if ('slot' in p) { photos.push({ slot: p.slot, width: p.width, height: p.height }); continue; }
+      const slot = fresh[k++];
+      await this.call('save', {
+        date: commentPhotoDate(date, slot),
+        entry: { app: 'photo-diary', kind: COMMENT_PHOTO_KIND, version: 1, of: date, slot, text: '' },
+        photo: await blobToBase64(p.blob),
+      });
+      photos.push({ slot, width: p.width, height: p.height });
+    }
+    const used = new Set(photos.map((p) => p.slot));
+    return { photos, remove: prev.map((p) => p.slot).filter((s) => !used.has(s)) };
+  }
+
+  /** コメントの写真の置き場をゴミ箱へ（コメントの JSON を保存したあとに呼ぶ） */
+  async deleteCommentPhotos(date: Ymd, slots: number[]): Promise<void> {
+    for (const slot of slots) await this.call('delete', { date: commentPhotoDate(date, slot) });
   }
 
   /**
